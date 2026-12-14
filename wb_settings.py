@@ -3300,6 +3300,23 @@ class PanelSessions(object):
             self._tokens[token] = time.time() + self.ttl
         return token
 
+    def adopt(self, token):
+        """Register a token minted by a launcher instead of by a login.
+
+        The desktop tray starts the gateway as a child process and passes a
+        fresh random token in the environment, so it can read /logs and post
+        /shutdown without ever being told the panel password. The trust
+        boundary is the same as --api-key: whoever can set that child's
+        environment can already run code as this user. Refuses anything short
+        enough to be guessable, so a stray empty variable cannot open the panel.
+        """
+        token = str(token or "")
+        if len(token) < 16:
+            return False
+        with self._lock:
+            self._tokens[token] = time.time() + self.ttl
+        return True
+
     def valid(self, token):
         if not token:
             return False

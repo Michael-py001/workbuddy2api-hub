@@ -42,6 +42,9 @@ start-wb-proxy-lan.command
 restart-wb-proxy.command
 start-wb-proxy-lan.sh
 restart-wb-proxy.sh
+stop-wb-proxy.bat
+stop-wb-proxy.sh
+stop-wb-proxy.command
 allow-firewall.bat
 allow-firewall.command
 

@@ -346,6 +346,66 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
 
+  # ---- 3b. desktop tray exe ------------------------------------------------
+  # The tray is a single-file PyInstaller build, so it is assembled on Windows
+  # like the portable package. It is a thin shell: the GUI (and its own
+  # tkinter) is frozen into the exe, while the gateway still runs from the
+  # python/ tree next to it. That is why the runtime trim in
+  # release/portable_runtime.py is unchanged and this asset is small.
+  tray:
+    name: desktop tray exe
+    needs: [version, gate]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    outputs:
+      exe: ${{ steps.pin.outputs.exe }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Read the pinned PyInstaller version
+        # Same contract as the runtime pin: the workflow installs exactly what
+        # the build script insists on, so a tag cannot silently ship a
+        # different packager.
+        id: pin
+        shell: pwsh
+        run: |
+          python release/tray/build.py info | Tee-Object -FilePath "$env:RUNNER_TEMP\tray.env"
+          Get-Content "$env:RUNNER_TEMP\tray.env" >> $env:GITHUB_ENV
+          # The asset name is the build script's, not a second literal here:
+          # the draft job asserts this exact file is on the release.
+          $exe = (Select-String -Path "$env:RUNNER_TEMP\tray.env" -Pattern '^TRAY_EXE_NAME=(.+)$').Matches[0].Groups[1].Value
+          "exe=$exe" >> $env:GITHUB_OUTPUT
+          Write-Host "tray asset: $exe"
+      - name: Install PyInstaller
+        shell: pwsh
+        run: python -m pip install "pyinstaller==$env:PYINSTALLER_VERSION"
+      - name: Build the exe
+        shell: pwsh
+        run: python release/tray/build.py
+      - name: Prove the exe starts and finds the gateway
+        # Presence is not enough. --selftest runs the frozen exe, imports
+        # tkinter out of the bundle and locates wb_proxy.py + a pythonw; a
+        # build that cannot do that is a broken download.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Get-ChildItem dist/*.exe | Select-Object -First 1
+          if (-not $exe) { throw "没有产出 exe" }
+          $mb = [math]::Round($exe.Length / 1MB, 1)
+          Write-Host "tray exe: $($exe.Name) ($mb MB)"
+          if ($exe.Length -lt 8MB) { throw "exe 只有 $mb MB，tkinter 大概没冻进去" }
+          & $exe.FullName --selftest
+          if ($LASTEXITCODE -ne 0) { throw "exe --selftest 退出码 $LASTEXITCODE" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tray-exe
+          path: dist/*.exe
+          if-no-files-found: error
+
   # ---- 4. OpenWrt .ipk + .apk ---------------------------------------------
   openwrt:
     name: openwrt packages
@@ -446,7 +506,7 @@ jobs:
   # produces goes into an artifact for the writer below, or to the log.
   draft-preview:
     name: draft preview
-    needs: [version, gate, portable, openwrt]
+    needs: [version, gate, portable, tray, openwrt]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -461,7 +521,7 @@ jobs:
           set -euo pipefail
           ls -lR dist
           assets=()
-          for pat in 'dist/*.zip' 'dist/*.ipk' 'dist/*.apk'; do
+          for pat in 'dist/*.zip' 'dist/*.ipk' 'dist/*.apk' 'dist/*.exe'; do
             found=0
             for f in $pat; do
               [ -f "$f" ] || continue
@@ -486,9 +546,19 @@ jobs:
           else
             : > dist/existing-body.md
           fi
+          # The tray exe is listed only when this run actually built one, so a
+          # version packaged without it keeps the block it always had.
+          EXE_ARG=()
+          for f in dist/*.exe; do
+            [ -f "$f" ] || continue
+            EXE_ARG=(--exe "$(basename "$f")")
+          done
+          # ${X[@]+"${X[@]}"} keeps `set -u` happy when the array is empty,
+          # which is the normal case for a release built without the tray.
           python release/release_tools.py body \
             --version "${{ needs.version.outputs.version }}" \
             --release "${{ needs.version.outputs.release }}" \
+            ${EXE_ARG[@]+"${EXE_ARG[@]}"} \
             --existing dist/existing-body.md --out dist/release-body.md
           cat dist/release-body.md
       - name: Show what a tag push would do
@@ -516,7 +586,7 @@ jobs:
   # tests/_test_release_assets.py pins that, and proves the check has teeth.
   write-draft:
     name: write draft release
-    needs: [version, gate, draft-preview]
+    needs: [version, gate, tray, draft-preview]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -568,7 +638,7 @@ jobs:
           else
             gh release create "$TAG" --draft $FLAGS --title "$TITLE" --notes-file dist/release-body.md
           fi
-          gh release upload "$TAG" dist/*.zip dist/*.ipk dist/*.apk dist/SHA256SUMS --clobber
+          gh release upload "$TAG" dist/*.zip dist/*.ipk dist/*.apk dist/*.exe dist/SHA256SUMS --clobber
       - name: Prove the release is still a draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -581,6 +651,7 @@ jobs:
           for want in workbuddy2api-hub-v${{ needs.version.outputs.version }}.zip \
                       workbuddy2api_${{ needs.version.outputs.version }}-${{ needs.version.outputs.release }}_all.ipk \
                       workbuddy2api-${{ needs.version.outputs.version }}-r${{ needs.version.outputs.release }}.apk \
+                      ${{ needs.tray.outputs.exe }} \
                       SHA256SUMS; do
             gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx "$want" \
               || { echo "::error::draft 里缺少资产 $want"; exit 1; }

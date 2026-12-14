@@ -1,0 +1,511 @@
+"""托盘面板（release/tray）的契约测试。
+
+这些测试**不 import tkinter**：CI 的 ubuntu 腿没有 tk，界面文件只做 AST 检查
+（导入白名单、托盘菜单动作齐全、关窗走 withdraw 而不是 destroy）。真正有逻辑
+的是 tray_launcher.py —— 定位、探端口、预检、日志增量、自启命令行 —— 全部在
+这里用真 socket / 真子进程跑。
+
+Run with: python tests/_test_tray.py
+No network, no credentials. Every file this suite creates lives in a temporary
+directory and is removed in a finally block.
+"""
+import ast
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TRAY_DIR = os.path.join(ROOT, "release", "tray")
+sys.path.insert(0, TRAY_DIR)
+
+import tray_launcher as launcher  # noqa: E402
+
+
+# ------------------------------------------------------------------ 小工具
+
+class _Server(object):
+    """一个只在测试里活着的 HTTP 桩，回答固定的 body。"""
+
+    def __init__(self, body=b"", status=b"200 OK", headers=None, silent=False):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(4)
+        self.port = self.sock.getsockname()[1]
+        self.body = body
+        self.status = status
+        self.headers = headers or {}
+        self.silent = silent
+        self.seen = []
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self):
+        while not self._stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            try:
+                conn.settimeout(2.0)
+                head = b""
+                while b"\r\n\r\n" not in head:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    head += chunk
+                self.seen.append(head.decode("latin-1"))
+                if self.silent:
+                    # 接了连接却一言不发：模拟端口被卡住。
+                    time.sleep(3)
+                    continue
+                payload = (b"HTTP/1.1 " + self.status + b"\r\n"
+                           b"Content-Type: application/json\r\n"
+                           b"Content-Length: " + str(len(self.body)).encode() +
+                           b"\r\nConnection: close\r\n\r\n" + self.body)
+                conn.sendall(payload)
+            except OSError:
+                pass
+            finally:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+    def close(self):
+        self._stop.set()
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def _free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+# ------------------------------------------------------------------ 定位
+
+class HomeDirTests(unittest.TestCase):
+    def setUp(self):
+        self._frozen = launcher.frozen
+        self._exe = launcher.exe_path
+        self._env = os.environ.pop("WB_HOME", None)
+        self._dir = tempfile.TemporaryDirectory(prefix="tray-home-")
+
+    def tearDown(self):
+        launcher.frozen = self._frozen
+        launcher.exe_path = self._exe
+        if self._env is not None:
+            os.environ["WB_HOME"] = self._env
+        else:
+            os.environ.pop("WB_HOME", None)
+        self._dir.cleanup()
+
+    def _touch_proxy(self, directory):
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, launcher.PROXY_SCRIPT), "w") as fh:
+            fh.write("# stub\n")
+
+    def test_exe_sitting_inside_the_package_finds_it(self):
+        pkg = os.path.join(self._dir.name, "wb-proxy")
+        self._touch_proxy(pkg)
+        launcher.frozen = lambda: True
+        launcher.exe_path = lambda: os.path.join(pkg, "WorkBuddyTray.exe")
+        self.assertEqual(launcher.home_dir(), pkg)
+
+    def test_exe_beside_the_package_folder_finds_it(self):
+        pkg = os.path.join(self._dir.name, "wb-proxy")
+        self._touch_proxy(pkg)
+        launcher.frozen = lambda: True
+        launcher.exe_path = lambda: os.path.join(self._dir.name, "WorkBuddyTray.exe")
+        self.assertEqual(launcher.home_dir(), pkg)
+
+    def test_env_override_wins(self):
+        other = os.path.join(self._dir.name, "elsewhere")
+        self._touch_proxy(other)
+        launcher.frozen = lambda: True
+        launcher.exe_path = lambda: os.path.join(self._dir.name, "WorkBuddyTray.exe")
+        os.environ["WB_HOME"] = other
+        self.assertEqual(launcher.home_dir(), other)
+
+    def test_nothing_found_is_none_not_a_crash(self):
+        launcher.frozen = lambda: True
+        launcher.exe_path = lambda: os.path.join(self._dir.name, "WorkBuddyTray.exe")
+        self.assertIsNone(launcher.home_dir())
+
+
+class FindPythonwTests(unittest.TestCase):
+    def setUp(self):
+        self._frozen = launcher.frozen
+        self._exe = launcher.exe_path
+        self._which = launcher._which
+        self._env = os.environ.pop("WB_HOME", None)
+        self._dir = tempfile.TemporaryDirectory(prefix="tray-pyw-")
+
+    def tearDown(self):
+        launcher.frozen = self._frozen
+        launcher.exe_path = self._exe
+        launcher._which = self._which
+        if self._env is not None:
+            os.environ["WB_HOME"] = self._env
+        self._dir.cleanup()
+
+    def test_the_bundled_runtime_beats_anything_on_path(self):
+        pkg = os.path.join(self._dir.name, "wb-proxy")
+        os.makedirs(os.path.join(pkg, "python"))
+        bundled = os.path.join(pkg, "python", "pythonw.exe")
+        with open(bundled, "wb") as fh:
+            fh.write(b"stub")
+        # 有 python/ 还不够：home 的判据始终是 wb_proxy.py 在不在。
+        with open(os.path.join(pkg, launcher.PROXY_SCRIPT), "w") as fh:
+            fh.write("# stub\n")
+        launcher.frozen = lambda: True
+        launcher.exe_path = lambda: os.path.join(pkg, "WorkBuddyTray.exe")
+        launcher._which = lambda name: "C:/elsewhere/" + name
+        self.assertEqual(launcher.find_pythonw(), bundled)
+
+    def test_a_frozen_exe_is_never_its_own_interpreter(self):
+        # 冻结时 sys.executable 是 exe；把它当解释器会立刻失败。
+        launcher.frozen = lambda: True
+        launcher.exe_path = lambda: os.path.join(self._dir.name, "WorkBuddyTray.exe")
+        launcher._which = lambda name: None
+        os.environ["WB_HOME"] = self._dir.name
+        got = launcher.find_pythonw()
+        self.assertNotEqual(got, launcher.exe_path())
+        self.assertTrue(got is None or "python" in os.path.basename(got).lower())
+
+    def test_path_is_the_last_resort(self):
+        launcher.frozen = lambda: True
+        launcher.exe_path = lambda: os.path.join(self._dir.name, "WorkBuddyTray.exe")
+        launcher._which = lambda name: "C:/py/" + name if name == "pythonw" else None
+        os.environ["WB_HOME"] = self._dir.name
+        self.assertEqual(launcher.find_pythonw(), "C:/py/pythonw")
+
+
+# ------------------------------------------------------------------ 探端口
+
+class ProbeTests(unittest.TestCase):
+    def test_a_gateway_answers_as_ours(self):
+        body = json.dumps({"ok": True, "accounts": 3}).encode()
+        srv = _Server(body)
+        try:
+            state, data = launcher.probe(srv.port, timeout=2.0)
+        finally:
+            srv.close()
+        self.assertEqual(state, "ours")
+        self.assertEqual(data["accounts"], 3)
+
+    def test_another_http_service_is_foreign(self):
+        body = json.dumps({"service": "something else"}).encode()
+        srv = _Server(body)
+        try:
+            state, _ = launcher.probe(srv.port, timeout=2.0)
+        finally:
+            srv.close()
+        self.assertEqual(state, "foreign")
+
+    def test_a_non_200_is_foreign(self):
+        srv = _Server(b"{}", status=b"500 Internal Server Error")
+        try:
+            state, _ = launcher.probe(srv.port, timeout=2.0)
+        finally:
+            srv.close()
+        self.assertEqual(state, "foreign")
+
+    def test_a_silent_listener_is_reported_as_such(self):
+        srv = _Server(b"", silent=True)
+        try:
+            state, _ = launcher.probe(srv.port, timeout=0.5)
+        finally:
+            srv.close()
+        self.assertEqual(state, "silent")
+
+    def test_nothing_listening_is_free(self):
+        state, data = launcher.probe(_free_port(), timeout=1.0)
+        self.assertEqual(state, "free")
+        self.assertIsNone(data)
+
+
+# ------------------------------------------------------------------ 预检
+
+class PreflightTests(unittest.TestCase):
+    """退出码是 cmd.exe 的判断条件，面板只负责把它和输出一起带回来。"""
+
+    def _home_with(self, directory, code, text):
+        script = os.path.join(directory, launcher.PROXY_SCRIPT)
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write("import sys\n")
+            fh.write("print(%r)\n" % text)
+            fh.write("sys.exit(%d)\n" % code)
+        return directory
+
+    def test_the_exit_code_and_output_come_back_verbatim(self):
+        with tempfile.TemporaryDirectory(prefix="tray-pre-") as directory:
+            self._home_with(directory, 3, "port is free")
+            code, out = launcher.preflight(sys.executable, directory, 8799)
+        self.assertEqual(code, 3)
+        self.assertIn("port is free", out)
+
+    def test_a_refused_start_keeps_its_reason(self):
+        with tempfile.TemporaryDirectory(prefix="tray-pre-") as directory:
+            self._home_with(directory, 1, "port 8788 is taken by another program")
+            code, out = launcher.preflight(sys.executable, directory, 8788)
+        self.assertEqual(code, 1)
+        self.assertIn("taken by another program", out)
+
+    def test_a_missing_script_is_an_error_not_an_exception(self):
+        with tempfile.TemporaryDirectory(prefix="tray-pre-") as directory:
+            code, out = launcher.preflight(sys.executable, directory, 8799)
+        self.assertNotEqual(code, 3)
+        self.assertTrue(out)
+
+
+# ------------------------------------------------------------------ 日志
+
+class LogsTests(unittest.TestCase):
+    def _gateway(self, srv, token="t" * 24):
+        gw = launcher.Gateway(home=None, pythonw=None, port=srv.port)
+        gw.token = token
+        return gw
+
+    def test_since_id_walks_forward(self):
+        body = json.dumps({"logs": [{"id": 7, "msg": "a"},
+                                    {"id": 9, "msg": "b"}]}).encode()
+        srv = _Server(body)
+        try:
+            gw = self._gateway(srv)
+            page = gw.logs(0)
+            self.assertEqual([e["id"] for e in page["logs"]], [7, 9])
+            gw.logs(9)
+        finally:
+            srv.close()
+        self.assertTrue(any("since_id=9" in req for req in srv.seen))
+
+    def test_the_token_rides_in_the_panel_header(self):
+        srv = _Server(json.dumps({"logs": []}).encode())
+        try:
+            self._gateway(srv).logs(0)
+        finally:
+            srv.close()
+        self.assertTrue(any("X-Panel-Token: " + "t" * 24 in req
+                            for req in srv.seen))
+
+    def test_a_dead_session_says_restart_instead_of_relogging(self):
+        srv = _Server(b'{"error": "panel password required"}',
+                      status=b"401 Unauthorized")
+        try:
+            gw = self._gateway(srv)
+            with self.assertRaises(launcher.PanelSessionLost):
+                gw.logs(0)
+        finally:
+            srv.close()
+        # 没有口令可以重登：只发了一次请求，不做无谓的重试。
+        self.assertEqual(len(srv.seen), 1)
+
+
+# ------------------------------------------------------------------ 自启
+
+class AutostartTests(unittest.TestCase):
+    def setUp(self):
+        self._frozen = launcher.frozen
+        self._exe = launcher.exe_path
+
+    def tearDown(self):
+        launcher.frozen = self._frozen
+        launcher.exe_path = self._exe
+
+    def test_the_frozen_command_points_at_the_exe_with_tray(self):
+        launcher.frozen = lambda: True
+        launcher.exe_path = lambda: r"C:\Program Files\WB\WorkBuddyTray.exe"
+        cmd = launcher.autostart_command()
+        self.assertTrue(cmd.startswith('"C:\\Program Files\\WB\\WorkBuddyTray.exe"'))
+        self.assertTrue(cmd.endswith("--tray"))
+
+    def test_a_spaced_path_stays_quoted(self):
+        launcher.frozen = lambda: True
+        launcher.exe_path = lambda: r"C:\my apps\WorkBuddyTray.exe"
+        self.assertIn('"C:\\my apps\\WorkBuddyTray.exe"',
+                      launcher.autostart_command())
+
+    def test_the_dev_command_runs_the_app_script(self):
+        launcher.frozen = lambda: False
+        cmd = launcher.autostart_command(script=r"C:\repo\release\tray\tray_app.py")
+        self.assertIn("tray_app.py", cmd)
+        self.assertTrue(cmd.endswith("--tray"))
+
+    def test_the_dev_command_prefers_pythonw_so_no_console_pops_up(self):
+        # 登录时弹一个黑窗口就不叫「静默进托盘」了。同目录有 pythonw 就用它。
+        launcher.frozen = lambda: False
+        real_isfile = launcher.os.path.isfile
+        launcher.os.path.isfile = lambda p: p.lower().endswith("pythonw.exe")
+        try:
+            cmd = launcher.autostart_command(script=r"C:\repo\tray_app.py")
+        finally:
+            launcher.os.path.isfile = real_isfile
+        self.assertIn("pythonw.exe", cmd.lower())
+        self.assertNotIn('"python.exe"', cmd.lower())
+
+
+# ------------------------------------------------------------------ 配置
+
+class ConfigTests(unittest.TestCase):
+    def test_round_trip_and_clamping(self):
+        with tempfile.TemporaryDirectory(prefix="tray-cfg-") as home:
+            self.assertTrue(launcher.save_config(8799, True, home=home))
+            got = launcher.load_config(home=home)
+            self.assertEqual(got, {"port": 8799, "lan": True})
+
+    def test_a_corrupt_file_falls_back_to_defaults(self):
+        with tempfile.TemporaryDirectory(prefix="tray-cfg-") as home:
+            path = launcher.config_path(home)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("{not json")
+            self.assertEqual(launcher.load_config(home=home),
+                             {"port": 8788, "lan": False})
+
+    def test_an_out_of_range_port_is_ignored(self):
+        with tempfile.TemporaryDirectory(prefix="tray-cfg-") as home:
+            path = launcher.config_path(home)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"port": 99999, "lan": False}, fh)
+            self.assertEqual(launcher.load_config(home=home)["port"], 8788)
+
+
+# ------------------------------------------------------------------ 界面文件
+
+class TrayAppSourceTests(unittest.TestCase):
+    """界面文件只做静态检查：CI 的 ubuntu 腿没有 tkinter。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.path = os.path.join(TRAY_DIR, "tray_app.py")
+        with open(cls.path, encoding="utf-8") as fh:
+            cls.text = fh.read()
+        cls.tree = ast.parse(cls.text)
+
+    def test_it_imports_only_the_stdlib_and_its_own_module(self):
+        allowed = {"os", "queue", "sys", "threading", "time", "tkinter",
+                   "ctypes", "winreg", "json", "subprocess", "secrets",
+                   "urllib", "socket", "shutil", "tray_launcher"}
+        got = set()
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Import):
+                got.update(a.name.split(".")[0] for a in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                got.add(node.module.split(".")[0])
+        self.assertEqual(sorted(got - allowed), [])
+
+    def test_no_third_party_tray_or_image_library(self):
+        for name in ("pystray", "PyQt", "PySide", "PIL", "wx"):
+            self.assertNotIn("import " + name, self.text)
+            self.assertNotIn("from " + name, self.text)
+
+    def test_the_tray_menu_offers_the_five_actions(self):
+        for label in ("显示面板", "打开网页看板", "启动网关", "停止网关",
+                      "重启网关", "退出"):
+            self.assertIn(label, self.text)
+
+    def test_closing_the_window_hides_it_instead_of_quitting(self):
+        # 关窗进托盘是这个功能的全部意义：绑定到 on_close，而 on_close 里
+        # 有托盘就走 withdraw，绝不退出。只看 on_close 这一段——quit_app 里
+        # 当然会 destroy，那是「退出」菜单的路径。
+        self.assertIn('protocol("WM_DELETE_WINDOW", self.on_close)', self.text)
+        start = self.text.index("    def on_close(self):")
+        end = self.text.index("    def quit_app(self):")
+        body = self.text[start:end]
+        self.assertIn("withdraw()", body)
+        self.assertNotIn("destroy", body)
+        self.assertIn("quit_app()", body)      # 没有托盘时的退路
+
+    def test_the_selftest_flag_never_opens_a_window(self):
+        # 打包脚本靠 --selftest 判断 exe 真能起；它必须先于任何 Tk 创建返回。
+        head = self.text.split("def main(", 1)[1]
+        selftest_at = head.index('"--selftest"')
+        tk_at = head.index("tk.Tk()")
+        self.assertLess(selftest_at, tk_at)
+
+    def test_the_poll_interval_is_converted_to_seconds(self):
+        # Event.wait 吃秒、POLL_MS 是毫秒：直接把 POLL_MS 传进去 = 16 分钟才
+        # 轮询一次，界面永远停在「正在检查…」。这条钉住那个除法。
+        start = self.text.index("def _poll_loop(self):")
+        body = self.text[start:start + 700]
+        self.assertIn("stop_poll.wait(POLL_MS / 1000.0)", body)
+
+    def test_tk_variables_are_read_on_the_main_thread_only(self):
+        # 后台线程里调 lan.get() 会抛 "main thread is not in main loop"，
+        # 表现为点「启动」直接报错。所有 .get() 必须留在主线程的回调里。
+        for name in ("def start_gateway(self):", "def restart_gateway(self):"):
+            start = self.text.index(name)
+            end = self.text.index("self._run(", start)
+            body = self.text[start:end]
+            self.assertIn("self.lan.get()", body)
+            self.assertIn("lan = ", body)
+
+
+class StopScopeTests(unittest.TestCase):
+    """面板只能停本端口那一个网关。
+
+    stop-wb-proxy.bat 是「全杀」，面板在 8799 上点停止却把 8788 上别人在用的
+    网关一起杀掉就是事故。这条钉住 PowerShell 脚本里那个端口比对。
+    """
+
+    def test_the_kill_script_matches_the_port_and_defaults_to_8788(self):
+        calls = []
+        real_run = launcher.subprocess.run
+
+        class _Done(object):
+            returncode = 0
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return _Done()
+
+        launcher.subprocess.run = fake_run
+        try:
+            gw = launcher.Gateway(port=8799)
+            gw._kill_external()
+        finally:
+            launcher.subprocess.run = real_run
+
+        self.assertEqual(len(calls), 1)
+        script = calls[0][-1]
+        self.assertIn("$want = 8799", script)
+        self.assertIn("--port", script)
+        self.assertIn("$port -eq $want", script)
+        self.assertIn("8788", script)      # 没写 --port 的按默认端口算
+        # 不许退化成「匹配到就全杀」的老写法。
+        self.assertNotIn("if ($p) { $p | ForEach-Object { Stop-Process", script)
+
+
+class BuildScriptTests(unittest.TestCase):
+    def test_the_icon_writer_produces_a_valid_ico(self):
+        sys.path.insert(0, TRAY_DIR)
+        import build as builder
+        with tempfile.TemporaryDirectory(prefix="tray-ico-") as directory:
+            path = builder.write_icon(os.path.join(directory, "tray.ico"))
+            with open(path, "rb") as fh:
+                blob = fh.read()
+        self.assertEqual(blob[:4], b"\x00\x00\x01\x00")   # ICONDIR + type=icon
+        self.assertGreater(len(blob), 32 * 32 * 4)
+
+    def test_the_pyinstaller_version_is_pinned(self):
+        sys.path.insert(0, TRAY_DIR)
+        import build as builder
+        self.assertRegex(builder.PYINSTALLER, r"^\d+\.\d+\.\d+$")
+
+
+if __name__ == "__main__":
+    unittest.main()

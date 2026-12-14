@@ -25651,6 +25651,11 @@ def _bootstrap_runtime(args):
         log("WARN: 若使用 Windows 便携版 Python，请检查系统安全策略（如 Smart App Control）是否拦截了 DLLs/_hashlib.pyd")
         if not wb_settings.panel_password_is_default(ACCOUNTS_DIR):
             log("WARN: 已检测到非默认面板密码，当前环境下将无法登录面板！")
+    # 桌面托盘面板以子进程方式拉起本进程，并把一次性随机 token 放进环境变量：
+    # 采纳它就能读 /logs、POST /shutdown，而不必让面板保存明文口令。取不到或太短
+    # 就当没给（见 PanelSessions.adopt）。
+    if PANEL.adopt(os.environ.get("WB_TRAY_TOKEN")):
+        log("panel      : adopted launcher token")
     if args.panel_password:
         try:
             wb_settings.set_panel_password(ACCOUNTS_DIR, args.panel_password)

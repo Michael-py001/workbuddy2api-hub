@@ -38,6 +38,8 @@ python/
 # 发布打包产物（release 工作流与 wrt/ 脚本的输出，只该出现在 Release 资产里）
 dist/
 .sdk-cache/
+# PyInstaller 的中间产物与生成的图标（release/tray/build.py）
+build/
 wrt/ipk/
 wrt/apk/
 # build-apk.sh 把 wb_*.py 暂存进包目录再拷给 SDK，这是构建中间产物
@@ -64,3 +66,5 @@ desktop.ini
 
 # Local Docker Compose override
 docker-compose.override.yml
+
+.codegraph

@@ -194,9 +194,14 @@ def write_checksums(assets, out_path):
     return lines
 
 
-def download_block(version, zip_name, ipk_name, apk_name):
-    """The stable help section the issue pins. Keep it short and unchanged."""
-    return "\n".join([
+def download_block(version, zip_name, ipk_name, apk_name, exe_name=None):
+    """The stable help section the issue pins. Keep it short and unchanged.
+
+    The desktop tray exe is listed only when the release actually carries it
+    (`exe_name` given), so a version built before the tray existed still
+    produces the same block it always did.
+    """
+    lines = [
         "## 下载说明",
         "",
         "- `%s`" % zip_name,
@@ -205,6 +210,17 @@ def download_block(version, zip_name, ipk_name, apk_name):
         "  - 需要 Python 3.9+",
         "  - 解压后使用对应平台的启动脚本",
         "",
+    ]
+    if exe_name:
+        lines += [
+            "- `%s`" % exe_name,
+            "  - 桌面托盘面板（单文件 GUI：启动 / 停止 / 重启、实时日志、托盘常驻）",
+            "  - Windows x64，免安装、免解压",
+            "  - 薄壳：放进便携包的 `wb-proxy/` 目录里双击即可，"
+            "网关仍由包内 `python/` 运行",
+            "",
+        ]
+    lines += [
         "- `%s`" % ipk_name,
         "  - OpenWrt 的 opkg 系安装包",
         "  - 适用于对应受支持的旧版 OpenWrt 路线",
@@ -215,7 +231,8 @@ def download_block(version, zip_name, ipk_name, apk_name):
         "- `SHA256SUMS`",
         "  - Release 资产的 SHA-256 校验值",
         "",
-    ])
+    ]
+    return "\n".join(lines)
 
 
 def compose_body(existing, block):
@@ -283,6 +300,8 @@ def main(argv=None):
     b.add_argument("--release", default="1")
     b.add_argument("--existing", default=None, help="file with the current body ('-' for stdin)")
     b.add_argument("--out", required=True)
+    b.add_argument("--exe", default=None,
+                   help="desktop tray exe asset name, when the release carries one")
 
     args = ap.parse_args(argv)
 
@@ -313,7 +332,8 @@ def main(argv=None):
             with open(args.existing, encoding="utf-8") as fh:
                 existing = fh.read()
         zip_name, ipk_name, apk_name = asset_names(args.version, args.release)
-        text = compose_body(existing, download_block(args.version, zip_name, ipk_name, apk_name))
+        text = compose_body(existing, download_block(
+            args.version, zip_name, ipk_name, apk_name, exe_name=args.exe))
         with open(args.out, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
         print("body    : %s（%d 字节）" % (args.out, len(text.encode("utf-8"))))

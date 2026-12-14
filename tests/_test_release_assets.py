@@ -261,7 +261,8 @@ class ManifestTests(unittest.TestCase):
         quick-deploy.sh 是 Docker 路径、刻意不进便携包，不在前缀里。
         """
         listed = tools.read_manifest()
-        for prefix in ("start-wb-proxy", "restart-wb-proxy", "allow-firewall"):
+        for prefix in ("start-wb-proxy", "restart-wb-proxy", "stop-wb-proxy",
+                       "allow-firewall"):
             for path in sorted(glob.glob(os.path.join(ROOT, prefix + "*"))):
                 name = os.path.basename(path)
                 if name.endswith((".bat", ".sh", ".command")):
@@ -560,6 +561,22 @@ class ReleaseBodyTests(unittest.TestCase):
         self.assertEqual(once, twice)
         self.assertEqual(twice.count(tools.MARKER), 1)
 
+    def test_the_tray_exe_is_listed_only_when_the_release_carries_it(self):
+        # The exe joined the asset list after this block was pinned, so a build
+        # without it must still produce exactly the old block - otherwise every
+        # older release body would advertise a download that does not exist.
+        names = tools.asset_names("1.6.17", "1")
+        without = tools.download_block("1.6.17", *names)
+        self.assertNotIn("WorkBuddyTray", without)
+        with_exe = tools.download_block("1.6.17", *names, exe_name="WorkBuddyTray.exe")
+        self.assertIn("`WorkBuddyTray.exe`", with_exe)
+        self.assertIn("托盘", with_exe)
+        # The exe sits between the portable zip and the OpenWrt packages.
+        self.assertLess(with_exe.index("workbuddy2api-hub-v1.6.17.zip"),
+                        with_exe.index("WorkBuddyTray.exe"))
+        self.assertLess(with_exe.index("WorkBuddyTray.exe"),
+                        with_exe.index("workbuddy2api_1.6.17-1_all.ipk"))
+
 
 class MatrixLegsTests(unittest.TestCase):
     """The release gate names every leg instead of trusting a summary."""
@@ -696,7 +713,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_the_portable_asset_is_built_and_booted_on_windows(self):
         # A Linux job can only assemble a source archive; the green package has
         # to be produced where its own runtime can be executed.
-        portable = self.text.split("  portable:", 1)[1].split("\n  openwrt:", 1)[0]
+        portable = self.text.split("  portable:", 1)[1].split("\n  tray:", 1)[0]
         self.assertIn("runs-on: windows-latest", portable)
         self.assertIn("release/portable_runtime.py", portable)
         self.assertIn("--runtime python", portable)
@@ -704,6 +721,31 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("/health", portable)
         self.assertIn("RUNTIME_SHA256", portable)
         self.assertIn("release-manifest.json", portable)
+
+    def test_the_tray_exe_is_built_on_windows_and_selftested(self):
+        # The exe freezes its own tkinter, so it can only be assembled where
+        # that tkinter exists (Windows), and presence is not enough: --selftest
+        # runs the frozen exe and proves it can import tkinter out of the
+        # bundle and find wb_proxy.py next to itself.
+        tray = self.text.split("  tray:", 1)[1].split("\n  openwrt:", 1)[0]
+        self.assertIn("runs-on: windows-latest", tray)
+        self.assertIn("release/tray/build.py", tray)
+        self.assertIn("--selftest", tray)
+        # The pinned packager comes from the build script, not a second literal.
+        self.assertIn("build.py info", tray)
+        self.assertIn("PYINSTALLER_VERSION", tray)
+        # And the exe has to reach the release, checksums included.
+        self.assertIn("dist/*.exe", self.text)
+        self.assertIn("needs.tray.outputs.exe", self.text)
+
+    def test_the_tray_job_is_a_dependency_of_every_asset_consumer(self):
+        # A job that builds the exe but nobody waits for would upload it to
+        # nowhere: the preview hashes what it downloads and the writer uploads
+        # what the preview hashed.
+        preview = self.text.split("  draft-preview:", 1)[1].split("\n  write-draft:", 1)[0]
+        writer = self.text.split("  write-draft:", 1)[1]
+        self.assertIn("tray", preview.split("steps:", 1)[0])
+        self.assertIn("tray", writer.split("steps:", 1)[0])
 
     def test_every_release_writer_needs_the_full_matrix(self):
         # The gate derives the legs from tests.yml and checks each one by name.
