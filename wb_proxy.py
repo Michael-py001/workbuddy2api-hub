@@ -195,6 +195,9 @@ def port_owner_hint(port):
     if IS_WINDOWS:
         return "netstat -ano | findstr :%d" % port
     return "lsof -nP -iTCP:%d -sTCP:LISTEN" % port
+def restart_hint():
+    """Launcher that stops every running copy first."""
+    return "restart-wb-proxy.bat" if IS_WINDOWS else "./restart-wb-proxy.sh"
 CURRENT_REALM = os.environ.get("WB_PROXY_DEFAULT_REALM", "intl")
 def detect_model_realm(model_id):
     if not model_id:
@@ -2600,6 +2603,84 @@ _daily_usage = {"day": "", "totals": None, "credits": None, "models": None,
                 # rotation with copytruncate) looked like a plain append.
                 "key": None, "tail": None}
 _daily_usage_lock = threading.Lock()
+
+
+# 每 Key 累计积分额度：从 usage.jsonl 折叠出的 key id -> 终身累计 credit。
+# 与 _daily_usage 同一套 offset + tail 指纹增量口径；区别是这里覆盖**全时段**
+# （不是当天），且按 key 而非按账号聚合。账本仍是 usage.jsonl，不在请求热路径
+# 里写 settings.json。
+_key_credit_state = {"totals": None, "offset": 0, "key": None, "tail": None,
+                     "at": 0.0}
+_key_credit_lock = threading.Lock()
+
+
+def _scan_key_credits(offset, state):
+    """Fold all rows after `offset` into key -> cumulative credit.
+
+    Returns (state, new_offset). A trailing partial line is left for the next
+    scan, same as _scan_daily_usage.
+    """
+    with open(USAGE_LOG, encoding="utf-8") as fh:
+        fh.seek(offset)
+        while True:
+            pos = fh.tell()
+            line = fh.readline()
+            if not line:
+                break
+            if not line.endswith("\n"):
+                return state, pos
+            offset = fh.tell()
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except Exception:
+                continue
+            # 取消的请求没有真实消费，既不计 token 也不计积分，沿用日折叠同款口径。
+            if row_outcome(row) == "client_aborted":
+                continue
+            key_id = row.get("key") or ""
+            credit = row.get("credit") or 0
+            if key_id and credit:
+                state[key_id] = state.get(key_id, 0.0) + credit
+    return state, offset
+
+
+def key_credit_totals(ttl=None):
+    """key id -> lifetime credit spent, folded incrementally from the log.
+
+    None means the log could not be read at all; callers keep that distinct
+    from zero so a failed read never blocks a key by mistake.
+    """
+    ttl = _STATS_TTL if ttl is None else ttl
+    now = time.time()
+    with _key_credit_lock:
+        c = _key_credit_state
+        if c["totals"] is not None and (now - c["at"]) < ttl:
+            return dict(c["totals"])
+        state = dict(c["totals"] or {})
+        offset = int(c["offset"] or 0)
+        log_key = _usage_log_key(USAGE_LOG)
+        # Same three checks as daily_usage_stats: a rewrite, a truncate and a
+        # copytruncate rotation must all invalidate the cached prefix.
+        if offset and not (c.get("key") is not None
+                           and c.get("tail") is not None
+                           and _log_offset_holds(c["key"], log_key, offset)
+                           and _log_tail_signature(offset, USAGE_LOG) == c["tail"]):
+            state = {}
+            offset = 0
+        try:
+            state, offset = _scan_key_credits(offset, state)
+        except Exception as exc:
+            log("key credit scan failed: %s" % exc)
+            c.update({"totals": None, "offset": 0, "key": None, "tail": None,
+                      "at": time.time()})
+            return None
+        c.update({"totals": state, "offset": offset,
+                  "key": _usage_log_key(USAGE_LOG),
+                  "tail": _log_tail_signature(offset, USAGE_LOG),
+                  "at": time.time()})
+        return dict(state)
 
 
 def _daily_state_copy(source):
@@ -9375,6 +9456,7 @@ def _build_key_rows(key_map, realm=None):
             "realm": declared_realm,
             "enabled": enabled,
             "source": source,
+            "credit_limit": 0.0,
             "window": _new_analytics_stat(),
             "all_time": _new_analytics_stat(),
             "window_models": {},
@@ -9393,6 +9475,7 @@ def _build_key_rows(key_map, realm=None):
             continue
         rows[k_id] = empty_row(k_id, entry.get("name") or k_id, declared,
                                entry.get("enabled", True) is not False, "panel")
+        rows[k_id]["credit_limit"] = float(entry.get("credit_limit") or 0)
     # The launcher key (--api-key / API_KEY) lives in no settings file, so it
     # is only ever visible as an id in the log. It is not an attribution
     # dimension: once the panel holds any key of its own the launcher key is
@@ -10978,6 +11061,8 @@ def runtime_settings_view():
             "realm": entry.get("realm") or "",
             "models": list(entry.get("models") or []),
             "accounts": list(entry.get("accounts") or []),
+            "concurrency_limit": entry.get("concurrency_limit") or 0,
+            "credit_limit": entry.get("credit_limit") or 0,
             "enabled": entry.get("enabled", True) is not False,
             "masked": (raw[:4] + "*" * 6 + raw[-4:]) if len(raw) > 8 else "*" * len(raw),
             "source": entry.get("source") or "panel",
@@ -12645,8 +12730,6 @@ SANITIZE_FEATURES = (
     "11128",
 )
 SANITIZE_REWRITES = (
-    ("You are Claude Code, Anthropic's official CLI for Claude",
-     "You are Claude Code, Anthropic's official CLI tool for Claude"),
     ("Default branch (you will usually use this for PRs)",
      "Default branch (you will usually use this for PRs)"),
     ("To provide feedback, users should report the issue at https://github.com/anthropics/claude-code/issues",
@@ -12660,6 +12743,14 @@ SANITIZE_CODEX_INTRO_RE = re.compile(
     r"(?i)You are a coding agent running in the Codex CLI(?: tool)?"
     r"[^.\n]*\.")
 SANITIZE_CODEX_INTRO_REPLACEMENT = "You are a helpful AI assistant."
+# Claude Code 的自述首段（#733）：报告者把提示词模式改成「替换」后 400 消失，
+# 说明指纹在 system 文本里。这里按 #743 处理 Codex 自述句的同一套办法整句
+# 中性化；只锚定这一句，其余 Claude Code 提示词原样保留。
+SANITIZE_CLAUDE_CODE_INTRO_RE = re.compile(
+    r"(?i)You are Claude Code,\s*Anthropic['’]s official CLI"
+    r"(?: tool)? for Claude(?: Code)?\.?")
+SANITIZE_CLAUDE_CODE_INTRO_REPLACEMENT = "You are a helpful AI assistant."
+SANITIZE_CLAUDE_CODE_LOWER = "you are claude code,"
 SANITIZE_HDR_RE = re.compile(r"(?i)x-anthropic-billing-header:[^;\r\n]*;?\s*")
 SANITIZE_BARE_HDR_RE = re.compile(r"(?i)x-anthropic-billing-header")
 SANITIZE_KV_RE = re.compile(r"(?i)\bcc_[a-z0-9_]+=[^;\r\n]*;?\s*")
@@ -12778,6 +12869,10 @@ def has_fingerprint(text, identity=True):
         return True
     if not identity:
         return False
+    # SANITIZE_FEATURES 只登记了首字母大写的 "You are Claude Code"；这里用
+    # 小写字面量补齐大小写混排的 system 文本，命中后才走 sanitize_text 的正则。
+    if SANITIZE_CLAUDE_CODE_LOWER in low:
+        return True
     # 品牌词缩减：`harness` 是廉价前置筛，真命中交给正则。
     if (SANITIZE_BRAND_LOWER in low
             and SANITIZE_BRAND_RE.search(text) is not None):
@@ -12807,6 +12902,9 @@ def sanitize_text(text, identity=True):
     # neutralized.
     text = SANITIZE_OMO_JUNIOR_RE.sub("Sisyphus-Junior - Focused executor", text)
     if identity:
+        # Claude Code 自述首段先整句换掉：它本身就是 SANITIZE_FEATURES 里的指纹。
+        text = SANITIZE_CLAUDE_CODE_INTRO_RE.sub(
+            SANITIZE_CLAUDE_CODE_INTRO_REPLACEMENT, text)
         # Codex 自述首段先整句换掉：它本身就是 SANITIZE_FEATURES 里的指纹。
         text = SANITIZE_CODEX_INTRO_RE.sub(SANITIZE_CODEX_INTRO_REPLACEMENT, text)
         text = SANITIZE_IDENTITY_RE.sub(SANITIZE_IDENTITY_REPLACEMENT, text)
@@ -14657,6 +14755,9 @@ def gateway_hint(status, message):
                 "increase the limit in panel settings (or WB_MAX_PAYLOAD_BYTES before startup)")
     if status == 503 and "concurrent chat limit" in lower:
         return "gateway is busy at its concurrency limit; retry shortly"
+    # 每 Key 累计额度是网关本地拒绝，没碰上游——不能套下面「账号积分耗尽」的提示。
+    if "累计额度已用尽" in text:
+        return "this key's cumulative credit limit is reached; raise its limit in panel settings"
     if ("11133" in lower or "model_param_invalid" in lower
             or "invalid request parameters" in lower):
         return ("request parameters were rejected by the model provider; "
@@ -19934,6 +20035,30 @@ class Handler(BaseHTTPRequestHandler):
             return ""
         return key_model_message(entry, model)
 
+    def _key_quota_error(self):
+        """累计额度闸门：达到上限的 Key 不再转发任何新请求。
+
+        无 key_entry（面板会话 / 无 key 部署）或未设置额度（<=0）时不干预，
+        老安装行为不变。累计消费从 usage.jsonl 折叠，账本读失败返回 None 时
+        放行——读失败绝不能把一个正常 Key 误封。
+        """
+        entry = self.key_entry
+        if not entry:
+            return ""
+        limit = float(entry.get("credit_limit") or 0)
+        if limit <= 0:
+            return ""
+        totals = key_credit_totals()
+        if totals is None:
+            return ""
+        spent = float(totals.get(entry.get("id") or "", 0.0) or 0.0)
+        if spent < limit:
+            return ""
+        name = entry.get("name") or "未命名"
+        return ("API Key「%s」的累计额度已用尽（已消费 %.2f / %.2f 积分）。"
+                "请在看板「设置」页提高该 Key 的累计积分额度，或改用其它 Key。"
+                % (name, spent, limit))
+
     def _key_allowed_accounts(self):
         """The account ids this request's key may use, or None when unrestricted."""
         return wb_settings.key_allowed_accounts(self.key_entry)
@@ -21203,6 +21328,9 @@ class Handler(BaseHTTPRequestHandler):
             self._key_id(), cost_hint, int(config.get("daily_credits_per_key") or 0))
         if not spend_ok:
             return self._media_error(wb_media.MediaError("NO_CREDIT", spend_why))
+        quota_blocked = self._key_quota_error()
+        if quota_blocked:
+            return self._media_error(wb_media.MediaError("NO_CREDIT", quota_blocked))
         excluded = set()
         tried = 0
         try:
@@ -21389,6 +21517,9 @@ class Handler(BaseHTTPRequestHandler):
             self._key_id(), cost_hint, int(config.get("daily_credits_per_key") or 0))
         if not spend_ok:
             return self._media_error(wb_media.MediaError("NO_CREDIT", spend_why))
+        quota_blocked = self._key_quota_error()
+        if quota_blocked:
+            return self._media_error(wb_media.MediaError("NO_CREDIT", quota_blocked))
         # **并发生视频的闸**：已经在跑的任务达到上限时，本次不提交上游、也不花钱，
         # 先在我们这边排队（status=queued，对外仍是 queued）。等有条跑完，
         # 任务表的调度泵会自动提交它。
@@ -21745,6 +21876,11 @@ class Handler(BaseHTTPRequestHandler):
                     concurrency_limit = item.get("concurrency_limit")
                 else:
                     concurrency_limit = stored.get("concurrency_limit")
+                # 累计额度同上：旧版面板不提交这个字段时沿用已存值，避免静默清零。
+                if "credit_limit" in item:
+                    credit_limit = item.get("credit_limit")
+                else:
+                    credit_limit = stored.get("credit_limit")
                 created_at = item.get("created_at") or (stored.get("created_at") if entry_id in existing else None) or time.strftime("%Y/%m/%d %H:%M")
                 cleaned.append({
                     "id": entry_id,
@@ -21754,6 +21890,7 @@ class Handler(BaseHTTPRequestHandler):
                     "models": models,
                     "accounts": accounts,
                     "concurrency_limit": concurrency_limit,
+                    "credit_limit": credit_limit,
                     "enabled": enabled,
                     "created_at": created_at,
                 })
@@ -24003,6 +24140,9 @@ class Handler(BaseHTTPRequestHandler):
             key_blocked = self._key_model_error(chat_req.get("model"))
             if key_blocked:
                 return self._error(400, key_blocked, "invalid_request_error")
+            quota_blocked = self._key_quota_error()
+            if quota_blocked:
+                return self._error(402, quota_blocked, "insufficient_quota")
             if req_realm == "codearts":
                 return self._handle_codearts_responses(
                     chat_req, session_key, model, want_stream, compaction,
@@ -24353,6 +24493,9 @@ class Handler(BaseHTTPRequestHandler):
             key_blocked = self._key_model_error(chat_req.get("model"))
             if key_blocked:
                 return self._anthropic_error(400, key_blocked, "invalid_request_error")
+            quota_blocked = self._key_quota_error()
+            if quota_blocked:
+                return self._anthropic_error(402, quota_blocked, "permission_error")
             if req_realm == "codearts":
                 return self._handle_codearts_messages(
                     chat_req, session_key, model, want_stream, fp, t_start)
@@ -24759,6 +24902,9 @@ class Handler(BaseHTTPRequestHandler):
             blocked = self._banned_model_error(payload.get("model")) or self._key_model_error(payload.get("model"))
             if blocked:
                 return self._error(400, blocked, "invalid_request_error")
+            quota_blocked = self._key_quota_error()
+            if quota_blocked:
+                return self._error(402, quota_blocked, "insufficient_quota")
             # CodeArts 不走 WorkBuddy 的 build_upstream_body / 账号池：请求体、
             # 超时、错误映射都由 wb_codearts 负责，回程复用下面的处理器。
             return self._handle_codearts_chat(payload, session_key, req_realm)
@@ -24787,6 +24933,9 @@ class Handler(BaseHTTPRequestHandler):
             key_blocked = self._key_model_error(payload.get("model"))
             if key_blocked:
                 return self._error(400, key_blocked, "invalid_request_error")
+            quota_blocked = self._key_quota_error()
+            if quota_blocked:
+                return self._error(402, quota_blocked, "insufficient_quota")
             upstream, account, effort = open_upstream_with_fallback(
                 payload, session_key=session_key, target_realm=req_realm,
                 allow_realm_fallback=not explicit_realm,
@@ -25354,18 +25503,89 @@ def _apply_cli_overrides(args):
     # 的第一轮巡检不能落在 --usage-dir 生效之前，否则记录会写进默认目录。
     wb_activity.set_data_dir(USAGE_DIR)
 
+class _SilentListener(Exception):
+    """A port that accepts TCP connections but never answers HTTP.
+
+    A stuck instance holds the port exactly like a healthy one: the kernel
+    completes the handshake (the listen backlog) but no thread ever writes a
+    reply. Reading that timeout as "nothing here, the port is free" let the
+    launcher start yet another copy on top of it, and on Windows -
+    SO_REUSEADDR - both sockets then keep LISTENING while the kernel hands
+    every new connection to the stuck one. The dashboard and the log viewer
+    just hang.
+    """
+
+
+def _probe_health(host, port, timeout=2.0):
+    """GET /health and return its JSON, or None when nothing answers HTTP.
+
+    Raises _SilentListener when the port accepts the connection but says
+    nothing (see above). Plain sockets, not urllib: a loopback probe must not
+    be routed through a proxy set in the environment.
+    """
+    try:
+        conn = socket.create_connection((host, port), timeout=timeout)
+    except OSError:
+        return None  # nothing listening - let the bind below decide
+    raw = b""
+    try:
+        conn.settimeout(timeout)
+        conn.sendall(("GET /health HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n"
+                      "Connection: close\r\n\r\n" % port).encode("ascii"))
+        while True:
+            try:
+                chunk = conn.recv(65536)
+            except (socket.timeout, TimeoutError):
+                if not raw:
+                    raise _SilentListener()
+                break
+            if not chunk:
+                break
+            raw += chunk
+            if len(raw) > 1 << 20:
+                break
+    except _SilentListener:
+        raise
+    except OSError:
+        # The successful TCP connection proves something owns the port.
+        return {"service": "an unknown TCP service"}
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass
+    if not raw:
+        raise _SilentListener()  # accepted, then hung up without a word
+    if b" 200 " not in raw.split(b"\r\n", 1)[0]:
+        return {"service": "an unknown HTTP service"}
+    body = raw.partition(b"\r\n\r\n")[2]
+    try:
+        result = json.loads(body.decode("utf-8"))
+        return result if isinstance(result, dict) else {"service": "an unknown HTTP service"}
+    except (UnicodeDecodeError, ValueError):
+        return {"service": "an unknown HTTP service"}
+
+
 def _probe_running_instance(args):
     # Refuse to start a second copy. On Windows SO_REUSEADDR lets two sockets
     # bind the same port, which silently splits incoming connections between
     # them - confusing and hard to diagnose.
+    host = args.host if args.host != "0.0.0.0" else "127.0.0.1"
     try:
-        probe = urllib.request.urlopen(
-            f"http://{args.host if args.host != '0.0.0.0' else '127.0.0.1'}:{args.port}/health",
-            timeout=2,
-        )
-        existing = json.loads(probe.read().decode("utf-8"))
-    except Exception:
-        existing = None  # nothing answering /health - let the bind below decide
+        existing = _probe_health(host, args.port)
+    except _SilentListener:
+        print()
+        print(f"  [ERROR] port {args.port} accepts connections but answers nothing:")
+        print("          a stuck wb-proxy (or another silent program) is holding it.")
+        print("          wb-proxy itself did NOT start - a second copy would only")
+        print("          split the port and leave every request hanging.")
+        print()
+        print("  Fix: stop whatever holds the port, then start again.")
+        print("          %s   (shows the PID)" % port_owner_hint(args.port))
+        print("          %s   (stops every wb-proxy on this machine)"
+              % restart_hint())
+        print()
+        raise SystemExit(1)
     if isinstance(existing, dict):
         # Only OUR /health carries the account-pool fields ("accounts"). Other
         # services can occupy the same port and also answer /health with JSON

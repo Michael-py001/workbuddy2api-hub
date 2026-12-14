@@ -574,6 +574,14 @@ def _clean_key_entry(entry):
     except (TypeError, ValueError):
         concurrency = 0
     concurrency = max(0, concurrency)
+    # 每 Key 累计积分额度：终身累计消费达到此值即拒绝该 Key 的新请求；0 = 不限。
+    # 与 concurrency_limit 同款容错——脏值/负数归 0，老 key 缺字段自动不限。
+    try:
+        credit_limit = float(entry.get("credit_limit") or 0)
+    except (TypeError, ValueError):
+        credit_limit = 0.0
+    if credit_limit < 0:
+        credit_limit = 0.0
     return {
         "id": str(entry.get("id") or secrets.token_hex(6)),
         "name": str(entry.get("name") or "").strip() or "未命名",
@@ -582,6 +590,7 @@ def _clean_key_entry(entry):
         "models": _clean_model_patterns(entry.get("models")),
         "accounts": _clean_account_refs(entry.get("accounts")),
         "concurrency_limit": concurrency,
+        "credit_limit": credit_limit,
         "enabled": False if deleted_at else entry.get("enabled", True) is not False,
         "created_at": entry.get("created_at") or time.strftime("%Y/%m/%d %H:%M"),
         "deleted_at": deleted_at,
@@ -661,6 +670,7 @@ def api_keys(accounts_dir, include_deleted=False):
                 "realm": "",
                 "models": [],
                 "enabled": True,
+                "credit_limit": 0.0,
                 "created_at": "",
                 "deleted_at": "",
             }]
@@ -676,6 +686,7 @@ def _retired_key_entry(old):
         "realm": old.get("realm") or "",
         "models": old.get("models") or [],
         "enabled": False,
+        "credit_limit": old.get("credit_limit") or 0,
         "created_at": old.get("created_at") or "",
         "deleted_at": old.get("deleted_at") or time.strftime("%Y/%m/%d %H:%M"),
     }
@@ -1900,14 +1911,6 @@ def set_enable_anthropic_messages(accounts_dir, enabled):
         data["enable_anthropic_messages"] = enabled
         save(accounts_dir, data)
     return enabled
-
-
-def deepseek_flash_force_sg(accounts_dir):
-    return False
-
-
-def set_deepseek_flash_force_sg(accounts_dir, enabled):
-    return False
 
 
 def free_model_credit_fallback(accounts_dir):
