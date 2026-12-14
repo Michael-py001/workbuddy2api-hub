@@ -24,6 +24,7 @@ from tkinter import messagebox, ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import tray_icon as icon
 import tray_launcher as launcher
 import tray_theme as theme
 
@@ -35,6 +36,34 @@ MAX_LOG_LINES = 2000
 SCAN_SECS = 5.0
 #: 端口输入框的防抖：停手 0.6 秒才切，否则输入 8788 会切四次端口。
 PORT_DEBOUNCE_MS = 600
+
+#: 实际使用的字体族，由 resolve_fonts() 在根窗口建好后定下来。这里先给栈头当
+#: 默认值：控件类的 `font=None` 兜底要在模块加载时就能取到东西。
+FONT_UI = theme.UI_STACK[0]
+FONT_UI_BOLD = theme.UI_BOLD_STACK[0]
+
+
+def resolve_fonts(root):
+    """把候选栈收敛成这台机器上真装了的那个族，写进模块级 FONT_UI / FONT_UI_BOLD 。
+
+    Tk 没有 CSS 那种 font stack：族名不存在时它静默换成别的字体，不报错、只是
+    悄悄变样。所以只能自己挑。建完根窗口、任何控件之前调一次。
+
+    为什么头一项非要是带中文字形的族：Segoe UI 与 Consolas 一个汉字都没有，
+    界面上的中文全是系统回退字体画的，跟英文的字重、基线、x-height 都对不齐。
+    """
+    available = set(tkfont.families(root))
+
+    def pick(stack):
+        for name in stack:
+            if name in available:
+                return name
+        return stack[0]
+
+    global FONT_UI, FONT_UI_BOLD
+    FONT_UI = pick(theme.UI_STACK)
+    FONT_UI_BOLD = pick(theme.UI_BOLD_STACK)
+
 
 WM_TRAY = 0x8001        # 自定义回调消息
 WM_LBUTTONUP = 0x0202
@@ -184,44 +213,28 @@ class TrayIcon(object):
             return
         self._shell32.Shell_NotifyIconW(NIM_ADD, self._ctypes.byref(self._nid))
 
-    def _make_icon(self):
-        """画一个 32×32 的图标（蓝底 + 白色播放三角），不引入二进制资源。"""
+    def _make_icon(self, size=None):
+        """把 tray_icon 的像素装进一个 HICON。
+
+        像素只在 tray_icon 里定义一份：exe 图标（build.py 写 ICO）与这里的
+        托盘图标必须同一张图，否则就是「托盘一个、任务栏另一个」。
+        """
         import ctypes
         from ctypes import wintypes
         user32 = self._user32
         gdi32 = ctypes.windll.gdi32
 
-        size = 32
-        pixels = (ctypes.c_ubyte * (size * size * 4))()
-
-        def in_triangle(x, y):
-            # 三角形 (11,9) (11,23) (23,16)
-            def sign(ax, ay, bx, by, px, py):
-                return (px - bx) * (ay - by) - (ax - bx) * (py - by)
-            d1 = sign(11, 9, 11, 23, x, y)
-            d2 = sign(11, 23, 23, 16, x, y)
-            d3 = sign(23, 16, 11, 9, x, y)
-            neg = (d1 < 0) or (d2 < 0) or (d3 < 0)
-            pos = (d1 > 0) or (d2 > 0) or (d3 > 0)
-            return not (neg and pos)
-
-        cx = cy = 15.5
-        for y in range(size):
-            for x in range(size):
-                dx, dy = x - cx, y - cy
-                dist = (dx * dx + dy * dy) ** 0.5
-                idx = (y * size + x) * 4
-                if dist > 15.2:
-                    continue
-                alpha = 255 if dist <= 14.4 else int(255 * (15.2 - dist) / 0.8)
-                if in_triangle(x, y):
-                    b, g, r = 255, 255, 255
-                else:
-                    b, g, r = 190, 110, 40      # BGRA: 暖蓝
-                pixels[idx] = b
-                pixels[idx + 1] = g
-                pixels[idx + 2] = r
-                pixels[idx + 3] = max(0, min(255, alpha))
+        size = int(size or icon.SIZE)
+        # GDI 要 BGRA，自上而下（下面 biHeight 是负数）。
+        buffer = (ctypes.c_ubyte * (size * size * 4))()
+        idx = 0
+        for row in icon.pixels(size):
+            for r, g, b, a in row:
+                buffer[idx] = b
+                buffer[idx + 1] = g
+                buffer[idx + 2] = r
+                buffer[idx + 3] = a
+                idx += 4
 
         class BITMAPINFOHEADER(ctypes.Structure):
             _fields_ = [
@@ -247,7 +260,7 @@ class TrayIcon(object):
         hbm_color = gdi32.CreateDIBSection(
             hdc, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
         user32.ReleaseDC(None, hdc)
-        ctypes.memmove(bits, pixels, len(pixels))
+        ctypes.memmove(bits, buffer, len(buffer))
 
         # 32bpp + alpha 的图标仍要一张掩码位图，全 0 即可（alpha 说了算）。
         hbm_mask = gdi32.CreateBitmap(size, size, 1, 1, None)
@@ -269,6 +282,35 @@ class TrayIcon(object):
         return hicon
 
     # ---- 对外 ----
+    def apply_to_window(self, root):
+        """把托盘那颗 HICON 也交给主窗口，任务栏与托盘才是同一个图标。
+
+        不设的话 WM_GETICON 返回 0，任务栏回退到 exe 的资源图标——那是另一条
+        通路，虽然现在同源，但没人保证以后还一致。这里显式钉死。
+
+        `winfo_id()` 拿到的是 Tk 的内部子窗口，真正的顶层要用 GetAncestor
+        (GA_ROOT)；`apply_titlebar` 踩过同一个坑。
+        """
+        if not self.ok or not self._hicon:
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+            user32 = self._user32
+            user32.GetAncestor.restype = wintypes.HWND
+            user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
+            user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
+                                            ctypes.c_size_t, ctypes.c_ssize_t]
+            user32.SendMessageW.restype = ctypes.c_ssize_t
+            hwnd = user32.GetAncestor(root.winfo_id(), 2)      # GA_ROOT
+            if not hwnd:
+                return
+            # ICON_BIG = 1（Alt+Tab、任务栏大图标），ICON_SMALL = 0（标题栏）。
+            for which in (1, 0):
+                user32.SendMessageW(hwnd, 0x0080, which, self._hicon)  # WM_SETICON
+        except Exception:
+            pass
+
     def balloon(self, title, text):
         if not self.ok:
             return
@@ -342,7 +384,7 @@ class FlatButton(tk.Button):
             activebackground=self.colors.get("hover", self.colors["bg"]),
             activeforeground=self.colors["fg"],
             disabledforeground=self.colors.get("disabled_fg", self.colors["fg"]),
-            font=font or (theme.FONT_UI, theme.TYPE["body"]))
+            font=font or (FONT_UI, theme.TYPE["body"]))
         self._command = command
         self.bind("<Enter>", self._on_enter)
         self.bind("<Leave>", self._on_leave)
@@ -402,7 +444,7 @@ class CheckRow(tk.Frame):
         self.variable = variable
         self._command = command
         self._text = text
-        self._font = font or (theme.FONT_UI, theme.TYPE["body"])
+        self._font = font or (FONT_UI, theme.TYPE["body"])
         self._bg = bg
         super(CheckRow, self).__init__(master, bg=bg, cursor="hand2")
         self._box = tk.Canvas(self, width=self.BOX, height=self.BOX,
@@ -556,6 +598,10 @@ class TrayApp(object):
         # 三条分支全落空——右键不出菜单、点托盘唤不回窗口。
         self.tray = TrayIcon(lambda kind: self.events.put((kind,)))
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        # 任务栏 / Alt+Tab 用同一颗图标。窗口 map 之后 Tk 才建真正的顶层，
+        # 而且它自己也会设一次图标，所以延后一拍、再补一次。
+        self.root.after(0, lambda: self.tray.apply_to_window(self.root))
+        self.root.after(400, lambda: self.tray.apply_to_window(self.root))
         if start_hidden and self.tray.ok:
             self.root.withdraw()
         elif start_hidden:
@@ -586,21 +632,21 @@ class TrayApp(object):
         bar = self._tag_role(tk.Frame(outer, bg=t["--bg"]), "--bg")
         bar.pack(fill="x", pady=(0, int(theme.SPACE["md"] * s)))
         self._tag_role(tk.Label(bar, text="WorkBuddy", bg=t["--bg"], fg=t["--fg"],
-                                font=(theme.FONT_UI_BOLD, theme.TYPE["title"])),
+                                font=(FONT_UI_BOLD, theme.TYPE["title"])),
                        "--bg", "--fg").pack(side="left")
         self._tag_role(tk.Label(bar, text="网关控制台", bg=t["--bg"], fg=t["--dim"],
-                                font=(theme.FONT_UI, theme.TYPE["body"])),
+                                font=(FONT_UI, theme.TYPE["body"])),
                        "--bg", "--dim").pack(
             side="left", padx=(int(theme.SPACE["sm"] * s), 0), pady=(6, 0))
 
         self.btn_mode = FlatButton(
             bar, self._mode_label(), command=self.toggle_mode,
-            colors=self._ghost_colors(), font=(theme.FONT_UI, theme.TYPE["label"]),
+            colors=self._ghost_colors(), font=(FONT_UI, theme.TYPE["label"]),
             padding=(int(12 * s), int(5 * s)), bg=t["--bg"])
         self.btn_mode.pack(side="right")
         self.btn_dashboard = FlatButton(
             bar, "打开看板", command=self.open_dashboard,
-            colors=self._secondary_colors(), font=(theme.FONT_UI, theme.TYPE["label"]),
+            colors=self._secondary_colors(), font=(FONT_UI, theme.TYPE["label"]),
             padding=(int(14 * s), int(6 * s)), bg=t["--bg"])
         self.btn_dashboard.pack(side="right", padx=(0, int(theme.SPACE["sm"] * s)))
 
@@ -624,7 +670,7 @@ class TrayApp(object):
         # 状态胶囊
         self.status_pill = FlatButton(
             left, "正在检查…", colors=self._status_colors("idle"),
-            font=(theme.FONT_UI_BOLD, theme.TYPE["body"]),
+            font=(FONT_UI_BOLD, theme.TYPE["body"]),
             padding=(int(14 * s), int(7 * s)), bg=t["--panel"])
         self.status_pill.pack(anchor="w", pady=(0, int(theme.SPACE["lg"] * s)))
 
@@ -632,7 +678,7 @@ class TrayApp(object):
         row = self._tag_role(tk.Frame(left, bg=t["--panel"]), "--panel")
         row.pack(anchor="w", fill="x")
         self._tag_role(tk.Label(row, text="端口", bg=t["--panel"], fg=t["--dim"],
-                                font=(theme.FONT_UI, theme.TYPE["body"])),
+                                font=(FONT_UI, theme.TYPE["body"])),
                        "--panel", "--dim").pack(side="left")
         self.port_entry = ttk.Entry(row, textvariable=self.port, width=8,
                                     style="Md3.TEntry")
@@ -646,7 +692,7 @@ class TrayApp(object):
         self.found_label = self._tag_role(
             tk.Label(self.found_row, text="", anchor="w", justify="left",
                      wraplength=int(260 * s), bg=t["--panel"], fg=t["--dim"],
-                     font=(theme.FONT_UI, theme.TYPE["body"])),
+                     font=(FONT_UI, theme.TYPE["body"])),
             "--panel", "--dim")
         self.found_label.pack(anchor="w")
         self.found_buttons = self._tag_role(
@@ -656,20 +702,20 @@ class TrayApp(object):
         self.chk_lan = CheckRow(
             left, "局域网可访问（强制 API Key）", self.lan,
             command=self._on_lan_toggle, colors=self._check_colors(),
-            font=(theme.FONT_UI, theme.TYPE["body"]), bg=t["--panel"])
+            font=(FONT_UI, theme.TYPE["body"]), bg=t["--panel"])
         self.chk_lan.pack(anchor="w", pady=(int(theme.SPACE["md"] * s), 0))
 
         # 主操作
         self.btn_start = FlatButton(
             left, "启动网关", command=self.start_gateway,
             colors=self._primary_colors(),
-            font=(theme.FONT_UI_BOLD, theme.TYPE["subtitle"]),
+            font=(FONT_UI_BOLD, theme.TYPE["subtitle"]),
             padding=(int(16 * s), int(10 * s)), bg=t["--panel"])
         self.btn_start.pack(fill="x", pady=(int(theme.SPACE["lg"] * s), int(theme.SPACE["sm"] * s)))
 
         for text, cmd in (("停止", self.stop_gateway), ("重启", self.restart_gateway)):
             btn = FlatButton(left, text, command=cmd, colors=self._secondary_colors(),
-                             font=(theme.FONT_UI, theme.TYPE["body"]),
+                             font=(FONT_UI, theme.TYPE["body"]),
                              padding=(int(16 * s), int(8 * s)), bg=t["--panel"])
             btn.pack(fill="x", pady=int(theme.SPACE["xs"] * s))
             if text == "停止":
@@ -680,14 +726,14 @@ class TrayApp(object):
         self.chk_autostart = CheckRow(
             left, "开机自动启动到托盘", self.autostart,
             command=self._on_autostart, colors=self._check_colors(),
-            font=(theme.FONT_UI, theme.TYPE["body"]), bg=t["--panel"])
+            font=(FONT_UI, theme.TYPE["body"]), bg=t["--panel"])
         self.chk_autostart.pack(anchor="w", pady=(int(theme.SPACE["lg"] * s), 0))
 
         self.key_label = self._tag_role(
             tk.Label(left, textvariable=self.key_text, anchor="w",
                      justify="left", wraplength=int(260 * s),
                      bg=t["--panel"], fg=t["--dim"],
-                     font=(theme.FONT_MONO, theme.TYPE["mono"])),
+                     font=(FONT_UI, theme.TYPE["mono"])),
             "--panel", "--dim")
         self.key_label.pack(anchor="w", pady=(int(theme.SPACE["md"] * s), 0))
 
@@ -705,20 +751,22 @@ class TrayApp(object):
         head = self._tag_role(tk.Frame(right, bg=t["--panel"]), "--panel")
         head.pack(fill="x", pady=(0, int(theme.SPACE["sm"] * s)))
         self._tag_role(tk.Label(head, text="运行日志", bg=t["--panel"], fg=t["--fg"],
-                                font=(theme.FONT_UI_BOLD, theme.TYPE["subtitle"])),
+                                font=(FONT_UI_BOLD, theme.TYPE["subtitle"])),
                        "--panel", "--fg").pack(side="left")
         for text, cmd in (("清空", self.clear_logs), ("复制", self.copy_logs)):
             FlatButton(head, text, command=cmd, colors=self._ghost_colors(),
-                       font=(theme.FONT_UI, theme.TYPE["label"]),
+                       font=(FONT_UI, theme.TYPE["label"]),
                        padding=(int(10 * s), int(4 * s)), bg=t["--panel"]).pack(
                 side="right", padx=(int(theme.SPACE["xs"] * s), 0))
         self.chk_scroll = CheckRow(
             head, "自动滚动", self.autoscroll, colors=self._check_colors(),
-            font=(theme.FONT_UI, theme.TYPE["label"]), bg=t["--panel"])
+            font=(FONT_UI, theme.TYPE["label"]), bg=t["--panel"])
         self.chk_scroll.pack(side="right", padx=(0, int(theme.SPACE["sm"] * s)))
 
+        # 日志与界面同一套字体：混排等宽字体时中文要靠回退，一行里两套字形
+        # 对不齐，看着比"列不齐"更糟。wrap="none" 仍保留，长行靠横向滚动。
         self.log = tk.Text(right, wrap="none", borderwidth=0, highlightthickness=0,
-                           font=(theme.FONT_MONO, theme.TYPE["mono"]),
+                           font=(FONT_UI, theme.TYPE["mono"]),
                            padx=int(theme.SPACE["sm"] * s), pady=int(theme.SPACE["sm"] * s))
         scroll = ttk.Scrollbar(right, orient="vertical", command=self.log.yview,
                                style="Md3.Vertical.TScrollbar")
@@ -782,7 +830,7 @@ class TrayApp(object):
             pass
         style.configure(".", background=t["--bg"], foreground=t["--fg"],
                         fieldbackground=t["--panel2"], bordercolor=t["--line"],
-                        font=(theme.FONT_UI, theme.TYPE["body"]))
+                        font=(FONT_UI, theme.TYPE["body"]))
         style.configure("TFrame", background=t["--bg"])
         style.configure("TLabel", background=t["--bg"], foreground=t["--fg"])
         style.configure("Md3.TEntry", fieldbackground=t["--panel2"],
@@ -800,7 +848,7 @@ class TrayApp(object):
                         indicatorforeground=t["--accent"],
                         upperbordercolor=t["--line"],
                         lowerbordercolor=t["--line"],
-                        font=(theme.FONT_UI, theme.TYPE["body"]))
+                        font=(FONT_UI, theme.TYPE["body"]))
         style.map("Md3.TCheckbutton",
                   background=[("active", t["--panel"])],
                   indicatorbackground=[("selected", t["--accent"]),
@@ -1030,7 +1078,7 @@ class TrayApp(object):
                 self.found_buttons, "切到 %d" % port,
                 command=lambda p=port: self._switch_to(p),
                 colors=self._secondary_colors(),
-                font=(theme.FONT_UI, theme.TYPE["label"]),
+                font=(FONT_UI, theme.TYPE["label"]),
                 padding=(int(12 * s), int(5 * s)), bg=self.t["--panel"])
             btn.pack(side="left", padx=(0, int(theme.SPACE["sm"] * s)))
         self.found_row.pack(anchor="w", fill="x",
@@ -1248,7 +1296,8 @@ class TrayApp(object):
     # ---- 托盘菜单 ----
     def show_menu(self):
         self.tray.foreground()
-        menu = tk.Menu(self.root, tearoff=0)
+        # 菜单不继承面板的字体，不显式给就用系统默认，跟界面两套字形。
+        menu = tk.Menu(self.root, tearoff=0, font=(FONT_UI, theme.TYPE["body"]))
         menu.add_command(label="显示面板", command=self.show_window)
         menu.add_command(label="打开网页看板", command=self.open_dashboard)
         menu.add_separator()
@@ -1354,6 +1403,9 @@ def main(argv=None):
     enable_dpi_awareness()
 
     root = tk.Tk()
+    # 字体必须在 TrayApp 之前定好：__init__ 第一件事就是 _build()，那时
+    # FlatButton / CheckRow / ttk 的 font= 已经按模块级 FONT_* 取过值了。
+    resolve_fonts(root)
     app = TrayApp(root, start_hidden=start_hidden)
     try:
         root.mainloop()

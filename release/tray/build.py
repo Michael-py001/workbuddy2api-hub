@@ -24,61 +24,46 @@ DIST_DIR = os.path.join(ROOT, "dist")
 ICON_PATH = os.path.join(BUILD_DIR, "tray.ico")
 NAME = "WorkBuddyTray"
 
+sys.path.insert(0, HERE)
+# 图标像素只在 tray_icon 里定义一份：托盘那颗 HICON 与嵌进 exe 的 ICO 同源，
+# 否则就是「托盘一个图标、任务栏另一个」。
+import tray_icon as icon  # noqa: E402
+
 #: 固定版本。改它要同步 README 的构建说明，并重新验证 exe 能起。
 PYINSTALLER = "6.22.3"
 
 
-def _pixels(size=32):
-    """同一个图标：暖蓝圆底 + 白色播放三角。与 tray_app 里 GDI 画的保持一致。"""
-    rows = []
-    cx = cy = (size - 1) / 2.0
+def write_icon(path, sizes=None):
+    """把 tray_icon 的像素写成多尺寸 32bpp ICO，不引入 Pillow。
 
-    def in_triangle(x, y):
-        def sign(ax, ay, bx, by, px, py):
-            return (px - bx) * (ay - by) - (ax - bx) * (py - by)
-        d1 = sign(11, 9, 11, 23, x, y)
-        d2 = sign(11, 23, 23, 16, x, y)
-        d3 = sign(23, 16, 11, 9, x, y)
-        return not ((d1 < 0 or d2 < 0 or d3 < 0) and (d1 > 0 or d2 > 0 or d3 > 0))
+    尺寸按 tray_icon.SIZES 全放进去：Windows 按当前 DPI 与视图（任务栏、
+    资源管理器大图标、Alt+Tab）挑最合适的那张。只给 32px 的话 100% 缩放下
+    会被缩小、糊一层。
+    """
+    sizes = tuple(sizes or icon.SIZES)
+    images = []
+    for size in sizes:
+        # ICO 的 DIB 段是自下而上的，tray_icon.pixels() 是自上而下。
+        xor = bytearray()
+        for row in reversed(icon.pixels(size)):
+            for r, g, b, a in row:
+                xor += bytes((b, g, r, a))
+        and_mask = bytes(((size + 31) // 32) * 4 * size)   # 全 0：alpha 说了算
+        header = struct.pack("<IiiHHIIiiII",
+                             40, size, size * 2, 1, 32, 0,
+                             len(xor) + len(and_mask), 0, 0, 0, 0)
+        images.append(header + bytes(xor) + and_mask)
 
-    for y in range(size):
-        row = []
-        for x in range(size):
-            dist = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
-            if dist > 15.2:
-                row.append((0, 0, 0, 0))
-                continue
-            alpha = 255 if dist <= 14.4 else int(255 * (15.2 - dist) / 0.8)
-            if in_triangle(x, y):
-                r, g, b = 255, 255, 255
-            else:
-                r, g, b = 40, 110, 190
-            row.append((r, g, b, max(0, min(255, alpha))))
-        rows.append(row)
-    # ICO 的 DIB 是自下而上的
-    return list(reversed(rows))
-
-
-def write_icon(path, size=32):
-    """手写一个 32bpp ICO，不引入 Pillow，也不提交二进制资源。"""
-    rows = _pixels(size)
-    xor = bytearray()
-    for row in rows:
-        for r, g, b, a in row:
-            xor += bytes((b, g, r, a))
-    and_mask = bytes(((size + 31) // 32) * 4 * size)      # 全 0：alpha 说了算
-
-    header = struct.pack("<IiiHHIIiiII",
-                         40, size, size * 2, 1, 32, 0,
-                         len(xor) + len(and_mask), 0, 0, 0, 0)
-    image = header + bytes(xor) + and_mask
-
-    icondir = struct.pack("<HHH", 0, 1, 1)
-    entry = struct.pack("<BBBBHHII", size, size, 0, 0, 1, 32,
-                        len(image), 6 + 16)
+    icondir = struct.pack("<HHH", 0, 1, len(images))
+    offset = 6 + 16 * len(images)
+    entries = b""
+    for size, image in zip(sizes, images):
+        entries += struct.pack("<BBBBHHII", size, size, 0, 0, 1, 32,
+                               len(image), offset)
+        offset += len(image)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as fh:
-        fh.write(icondir + entry + image)
+        fh.write(icondir + entries + b"".join(images))
     return path
 
 

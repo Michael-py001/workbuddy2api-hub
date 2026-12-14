@@ -23,6 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TRAY_DIR = os.path.join(ROOT, "release", "tray")
 sys.path.insert(0, TRAY_DIR)
 
+import tray_icon as icon  # noqa: E402
 import tray_launcher as launcher  # noqa: E402
 import tray_theme as theme  # noqa: E402
 
@@ -465,7 +466,7 @@ class TrayAppSourceTests(unittest.TestCase):
         allowed = {"os", "queue", "sys", "threading", "time", "tkinter",
                    "ctypes", "winreg", "json", "subprocess", "secrets",
                    "urllib", "socket", "shutil", "math",
-                   "tray_launcher", "tray_theme"}
+                   "tray_icon", "tray_launcher", "tray_theme"}
         got = set()
         for node in ast.walk(self.tree):
             if isinstance(node, ast.Import):
@@ -616,6 +617,134 @@ class TrayAppSourceTests(unittest.TestCase):
         self.assertIn("拿不到日志", body)
         self.assertIn("_external_noted", body)      # 只说一次，不每秒刷
 
+    def test_font_names_are_resolved_before_any_widget_is_built(self):
+        # Tk 没有 font stack，族名不存在时静默换字体。所以得自己挑，而且必须
+        # 早于 TrayApp：__init__ 第一件事就是 _build()，那时 font= 已经取过值。
+        self.assertIn("def resolve_fonts(root):", self.text)
+        self.assertNotIn("theme.FONT_UI", self.text)
+        self.assertNotIn("theme.FONT_MONO", self.text)
+        main = self.text.split("def main(", 1)[1]
+        self.assertLess(main.index("resolve_fonts(root)"),
+                        main.index("TrayApp(root"))
+
+    def test_the_log_pane_uses_the_ui_font_not_a_monospace_one(self):
+        # 等宽族（Consolas / Cascadia / Courier New）都没有中文字形，中文靠
+        # 回退画出来，一行里两套字形对不齐——那正是这次要摆脱的东西。
+        self.assertNotIn("FONT_MONO", self.text)
+        start = self.text.index("self.log = tk.Text(")
+        body = self.text[start:start + 400]
+        self.assertIn("font=(FONT_UI", body)
+
+    def test_the_tray_menu_uses_the_same_font_as_the_panel(self):
+        # tk.Menu 不继承面板字体，不给就是系统默认，跟界面两套字形。
+        start = self.text.index("def show_menu(self):")
+        body = self.text[start:self.text.index("menu.add_command", start)]
+        self.assertIn("font=(FONT_UI", body)
+
+
+@unittest.skipUnless(os.name == "nt", "GDI 字体查询只有 Windows 有")
+class FontCoverageTests(unittest.TestCase):
+    """真去问 GDI：栈里挑出来的那个族，到底有没有中文字形。
+
+    前面几条只钉住配置写法，这条才真能抓住「字体没中文字形」——而这正是
+    之前 Segoe UI 出问题的原因：字装是装了，一个汉字也没有。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        import ctypes
+        from ctypes import wintypes
+
+        cls.ctypes = ctypes
+        cls.wintypes = wintypes
+        gdi32 = ctypes.windll.gdi32
+        u32 = ctypes.windll.user32
+
+        class LOGFONTW(ctypes.Structure):
+            _fields_ = [
+                ("lfHeight", wintypes.LONG), ("lfWidth", wintypes.LONG),
+                ("lfEscapement", wintypes.LONG), ("lfOrientation", wintypes.LONG),
+                ("lfWeight", wintypes.LONG), ("lfItalic", ctypes.c_byte),
+                ("lfUnderline", ctypes.c_byte), ("lfStrikeOut", ctypes.c_byte),
+                ("lfCharSet", ctypes.c_byte), ("lfOutPrecision", ctypes.c_byte),
+                ("lfClipPrecision", ctypes.c_byte), ("lfQuality", ctypes.c_byte),
+                ("lfPitchAndFamily", ctypes.c_byte),
+                ("lfFaceName", wintypes.WCHAR * 32),
+            ]
+
+        cls.LOGFONTW = LOGFONTW
+        cls.gdi32 = gdi32
+        cls.u32 = u32
+        gdi32.CreateFontIndirectW.restype = wintypes.HANDLE
+        gdi32.CreateFontIndirectW.argtypes = [ctypes.POINTER(LOGFONTW)]
+        gdi32.SelectObject.restype = wintypes.HANDLE
+        gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HANDLE]
+        gdi32.DeleteObject.argtypes = [wintypes.HANDLE]
+        gdi32.GetTextFaceW.argtypes = [wintypes.HDC, ctypes.c_int, wintypes.LPWSTR]
+        # 不声明 argtypes 时 HDC 按 c_int 转换，64 位句柄直接 OverflowError。
+        gdi32.GetGlyphIndicesW.argtypes = [
+            wintypes.HDC, wintypes.LPCWSTR, wintypes.DWORD,
+            ctypes.POINTER(wintypes.WORD), wintypes.DWORD]
+        gdi32.GetGlyphIndicesW.restype = wintypes.DWORD
+        u32.GetDC.restype = wintypes.HDC
+        u32.GetDC.argtypes = [wintypes.HWND]
+        u32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+
+    def _with_font(self, family, fn):
+        """在选定 family 的 DC 上跑 fn(hdc)，收尾一律释放。"""
+        lf = self.LOGFONTW()
+        lf.lfHeight = -16
+        lf.lfCharSet = 1        # DEFAULT_CHARSET
+        lf.lfFaceName = family
+        hdc = self.u32.GetDC(None)
+        hfont = self.gdi32.CreateFontIndirectW(self.ctypes.byref(lf))
+        if not hfont:
+            self.u32.ReleaseDC(None, hdc)
+            return None
+        old = self.gdi32.SelectObject(hdc, hfont)
+        try:
+            return fn(hdc)
+        finally:
+            self.gdi32.SelectObject(hdc, old)
+            self.gdi32.DeleteObject(hfont)
+            self.u32.ReleaseDC(None, hdc)
+
+    def _installed(self, family):
+        """族不存在时 GDI 会换成别的，取回的 face name 就不等于请求的名字。"""
+        def ask(hdc):
+            buf = self.ctypes.create_unicode_buffer(64)
+            self.gdi32.GetTextFaceW(hdc, 64, buf)
+            return buf.value.strip() == family
+        return bool(self._with_font(family, ask))
+
+    def _has_cjk(self, family, text="网关控制台日志"):
+        def ask(hdc):
+            for ch in text:
+                buf = (self.wintypes.WORD * 1)()
+                self.gdi32.GetGlyphIndicesW(hdc, ch, 1, buf, 0x0001)
+                if buf[0] == 0xFFFF:
+                    return False
+            return True
+        return bool(self._with_font(family, ask))
+
+    def test_the_first_installed_ui_family_really_draws_chinese(self):
+        chosen = next((f for f in theme.UI_STACK if self._installed(f)), None)
+        self.assertIsNotNone(chosen, "UI_STACK 里没有一个族真的装了")
+        self.assertTrue(self._has_cjk(chosen),
+                        "%s 装了但没有中文字形，中文会由系统回退字体画" % chosen)
+
+    def test_the_first_installed_bold_family_really_draws_chinese(self):
+        chosen = next((f for f in theme.UI_BOLD_STACK if self._installed(f)), None)
+        self.assertIsNotNone(chosen, "UI_BOLD_STACK 里没有一个族真的装了")
+        self.assertTrue(self._has_cjk(chosen),
+                        "%s 装了但没有中文字形" % chosen)
+
+    def test_the_probe_reports_sego_ui_as_cjk_less(self):
+        # 反向对照：证明上面两条断言不是恒真。Segoe UI 是这次换掉的字体，
+        # 它装是装了，但一个汉字都没有。
+        self.assertTrue(self._installed("Segoe UI"))
+        self.assertFalse(self._has_cjk("Segoe UI"))
+
 
 class StopScopeTests(unittest.TestCase):
     """面板只能停本端口那一个网关。
@@ -710,6 +839,37 @@ class ThemeTests(unittest.TestCase):
         self.assertEqual(theme.contrast("rgba(0,0,0,.5)", "#ffffff"), 0.0)
         self.assertEqual(theme.contrast("#fff", "#ffffff"), 0.0)
 
+    def test_every_font_stack_leads_with_a_cjk_capable_family(self):
+        # Segoe UI 和 Consolas 一个汉字都没有：之前界面上的中文全是系统回退
+        # 字体画的，跟英文的字重/基线/x-height 都对不齐。栈头必须是真带中文字形
+        # 的族，否则等于没换。
+        cjk_capable = {"Noto Sans SC", "Noto Sans SC Medium", "Microsoft YaHei UI",
+                       "等线", "SimSun", "新宋体", "黑体"}
+        for name in ("UI_STACK", "UI_BOLD_STACK"):
+            stack = getattr(theme, name)
+            self.assertTrue(stack, "%s 是空的" % name)
+            self.assertIn(stack[0], cjk_capable,
+                          "%s 的头一项 %r 没有中文字形" % (name, stack[0]))
+
+    def test_every_font_stack_ends_with_a_windows_fallback(self):
+        # 栈里每一层都可能没装；最后一项要是 Windows 必然存在的族。
+        guaranteed = {"Segoe UI", "Courier New"}
+        for name in ("UI_STACK", "UI_BOLD_STACK"):
+            self.assertIn(getattr(theme, name)[-1], guaranteed,
+                          "%s 的兜底 %r 不是必然存在的族"
+                          % (name, getattr(theme, name)[-1]))
+
+    def test_the_font_stacks_have_no_duplicates(self):
+        # 重复项说明写错了，挑的时候会白跳一次，也让人以为有两个候选。
+        for name in ("UI_STACK", "UI_BOLD_STACK"):
+            stack = getattr(theme, name)
+            self.assertEqual(len(stack), len(set(stack)), "%s 里有重复" % name)
+
+    def test_there_is_no_separate_monospace_stack(self):
+        # 日志区改用界面字体了。留着 MONO_STACK 会让人以为还有个等宽通路，
+        # 实际上没人引用——等宽族全都没有中文字形，那正是要摆脱的东西。
+        self.assertFalse(hasattr(theme, "MONO_STACK"))
+
 
 class ThemePersistenceTests(unittest.TestCase):
     def test_theme_survives_a_save_that_does_not_mention_it(self):
@@ -738,6 +898,87 @@ class ThemePersistenceTests(unittest.TestCase):
             self.assertEqual(launcher.load_config(home=home)["theme"], "light")
 
 
+class IconTests(unittest.TestCase):
+    """图标像素只有一份来源：托盘那颗 HICON 与嵌进 exe 的 ICO 必须同源。
+
+    之前是两份独立实现（tray_app._make_icon 与 build._pixels），数值碰巧一致，
+    但改一边就不一致——「托盘一个图标、任务栏另一个」正是这么来的。
+    """
+
+    def test_the_module_imports_nothing_platform_specific(self):
+        # 它要被冻结进 exe、被构建脚本引用、被 Linux 的 CI 腿 import。
+        path = os.path.join(TRAY_DIR, "tray_icon.py")
+        with open(path, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.update(a.name.split(".")[0] for a in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".")[0])
+        self.assertEqual(sorted(imported - {"math"}), [])
+
+    def test_pixels_have_the_requested_size_and_alpha(self):
+        for size in (16, 32, 64):
+            rows = icon.pixels(size)
+            self.assertEqual(len(rows), size)
+            for row in rows:
+                self.assertEqual(len(row), size)
+                for r, g, b, a in row:
+                    for channel in (r, g, b, a):
+                        self.assertGreaterEqual(channel, 0)
+                        self.assertLessEqual(channel, 255)
+            # 四角透明（圆角方底），中心不透明。
+            self.assertEqual(rows[0][0][3], 0)
+            self.assertEqual(rows[0][-1][3], 0)
+            self.assertEqual(rows[size // 2][size // 2][3], 255)
+
+    def test_pixels_are_antialiased_at_the_edge(self):
+        # 边上必须有半透明像素；全 0 或全 255 就是硬边，会露阶梯。
+        rows = icon.pixels(64)
+        partial = [a for row in rows for (_, _, _, a) in row if 0 < a < 255]
+        self.assertTrue(partial, "边缘没有任何半透明像素，说明没做抗锯齿")
+
+    def test_pixels_never_raise_on_junk_sizes(self):
+        self.assertEqual(icon.pixels(0), [])
+        self.assertEqual(icon.pixels(-4), [])
+
+    def test_the_foreground_is_drawn_in_the_middle(self):
+        # 白色门柱 + 箭头必须出现在中心区域，否则就是一片空底色。
+        rows = icon.pixels(32)
+        whites = 0
+        for y in range(8, 24):
+            for x in range(8, 24):
+                r, g, b, a = rows[y][x]
+                if a > 200 and r > 200 and g > 200 and b > 200:
+                    whites += 1
+        self.assertGreater(whites, 20, "中间没有白色笔画")
+
+    def test_the_tray_and_the_exe_share_one_pixel_source(self):
+        with open(os.path.join(TRAY_DIR, "tray_app.py"), encoding="utf-8") as fh:
+            text = fh.read()
+        start = text.index("def _make_icon(self")
+        body = text[start:text.index("def apply_to_window", start)]
+        self.assertIn("icon.pixels(size)", body)
+        self.assertNotIn("in_triangle", body)
+
+        with open(os.path.join(TRAY_DIR, "build.py"), encoding="utf-8") as fh:
+            builder = fh.read()
+        self.assertIn("import tray_icon as icon", builder)
+        self.assertNotIn("def _pixels", builder)
+
+    def test_the_window_icon_is_set_from_the_tray_handle(self):
+        # 不设 WM_SETICON 的话 WM_GETICON 返回 0，任务栏回退到 exe 资源。
+        with open(os.path.join(TRAY_DIR, "tray_app.py"), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("def apply_to_window(self, root):", text)
+        start = text.index("def apply_to_window(self, root):")
+        body = text[start:text.index("def balloon(", start)]
+        self.assertIn("0x0080", body)          # WM_SETICON
+        self.assertIn("GetAncestor", body)     # winfo_id 是内部子窗口
+        self.assertIn("apply_to_window(self.root)", text)
+
+
 class BuildScriptTests(unittest.TestCase):
     def test_the_icon_writer_produces_a_valid_ico(self):
         sys.path.insert(0, TRAY_DIR)
@@ -748,6 +989,23 @@ class BuildScriptTests(unittest.TestCase):
                 blob = fh.read()
         self.assertEqual(blob[:4], b"\x00\x00\x01\x00")   # ICONDIR + type=icon
         self.assertGreater(len(blob), 32 * 32 * 4)
+
+    def test_the_ico_carries_every_size_windows_asks_for(self):
+        # 只给 32px 的话，100% 缩放的任务栏会把它缩小、糊一层。
+        import struct as _struct
+        sys.path.insert(0, TRAY_DIR)
+        import build as builder
+        with tempfile.TemporaryDirectory(prefix="tray-ico-") as directory:
+            path = builder.write_icon(os.path.join(directory, "tray.ico"))
+            with open(path, "rb") as fh:
+                blob = fh.read()
+        count = _struct.unpack("<H", blob[4:6])[0]
+        self.assertEqual(count, len(icon.SIZES))
+        got = []
+        for i in range(count):
+            entry = blob[6 + 16 * i:6 + 16 * (i + 1)]
+            got.append(_struct.unpack("<B", entry[:1])[0])
+        self.assertEqual(got, list(icon.SIZES))
 
     def test_the_pyinstaller_version_is_pinned(self):
         sys.path.insert(0, TRAY_DIR)

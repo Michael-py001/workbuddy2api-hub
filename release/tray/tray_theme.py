@@ -13,6 +13,10 @@
 
 字号一律用**正数 pt**：正数 pt 会跟随 `tk scaling` 一起放大，像素值不会。
 间距用 px，由 `font_scale()` 缩放。
+
+字体只存**候选栈**（`UI_STACK` 等），不存最终族名：Tk 没有 CSS 那种 font stack，
+族名不存在时静默换成别的字体、不报错，所以得由 `tray_app.resolve_fonts()` 在
+运行期挑第一个真装了的。本模块仍然零 import，Linux 的 CI 腿才能直接断言这些栈。
 """
 
 # ---------------------------------------------------------------- 颜色 token
@@ -81,10 +85,22 @@ RADIUS = {"card": 12, "control": 8, "pill": 999}
 #: 字号，pt（正数 = 跟随 tk scaling）。MD3 的 title/body/label 三阶够用。
 TYPE = {"title": 16, "subtitle": 11, "body": 10, "label": 9, "mono": 9}
 
-#: 字体族。没有 Roboto/Inter，用 Windows 上 MD3 应用的常规替代。
-FONT_UI = "Segoe UI"
-FONT_UI_BOLD = "Segoe UI Semibold"
-FONT_MONO = "Consolas"
+#: 界面字体候选栈。顺序有意义：运行期挑第一个真装了的（tray_app.resolve_fonts）。
+#:
+#: 头一项必须自带中文字形。之前用的是 Segoe UI / Consolas，这两个族**一个汉字
+#: 都没有**（GDI 的 GetGlyphIndicesW 对「网」返回 0xFFFF）——界面上的中文全是
+#: 系统回退字体画的，跟英文的字重、基线、x-height 都不一致，这才是「看着不好看」
+#: 的真因，调字号或加粗都治不了。
+#:
+#: Noto Sans SC 是本机真实存在的独立字重（不是合成假粗体），MD3 的 Title/Label
+#: 本来就是 Medium(500) 而不是 Bold。
+#:
+#: 日志区也用这一套，不再单独配等宽字体：等宽族（Consolas / Cascadia Mono /
+#: Courier New）全都没有中文字形，中文靠回退画出来，一行里两套字形对不齐，比
+#: 「列不齐」更难看。ASCII 对齐让位给整体一致。
+UI_STACK = ("Noto Sans SC", "Microsoft YaHei UI", "Segoe UI")
+UI_BOLD_STACK = ("Noto Sans SC Medium", "Noto Sans SC", "Microsoft YaHei UI",
+                 "Segoe UI Semibold", "Segoe UI")
 
 #: 基准 DPI。font_scale() 以它为 1.0。
 BASE_DPI = 96.0
