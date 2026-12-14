@@ -480,6 +480,30 @@ class TrayAppSourceTests(unittest.TestCase):
             self.assertIn("self.lan.get()", body)
             self.assertIn("lan = ", body)
 
+    def test_the_tray_pushes_tagged_tuples_like_every_other_producer(self):
+        # 队列统一是「(标签, 参数…)」，消费端按 item[0] 分派。托盘这一路曾把
+        # queue.put 直接当回调，进去的是裸字符串，item[0] 只取到首字母
+        # （"menu" -> "m"），于是右键不出菜单、点托盘唤不回窗口——两条症状
+        # 同一个根因。这条钉住「托盘也得包成元组」。
+        self.assertNotIn("TrayIcon(self.events.put)", self.text)
+        self.assertIn("TrayIcon(lambda", self.text)
+        self.assertIn("self.events.put((kind,))", self.text)
+
+    def test_every_queue_producer_pushes_a_tagged_tuple(self):
+        # 别只修托盘这一处：任何新生产者漏了元组，都会被静默丢弃。
+        puts = [n for n in ast.walk(self.tree)
+                if isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Attribute)
+                and n.func.attr == "put"]
+        self.assertTrue(puts, "没找到任何 events.put 调用")
+        for node in puts:
+            if not node.args:
+                continue        # put 的是 lambda 参数，不是字面量，跳过
+            arg = node.args[0]
+            self.assertIsInstance(
+                arg, ast.Tuple,
+                "events.put 的参数必须是元组（第 %d 行）" % node.lineno)
+
 
 class StopScopeTests(unittest.TestCase):
     """面板只能停本端口那一个网关。

@@ -539,7 +539,10 @@ class TrayApp(object):
         self.t = theme.tokens(self.mode)
 
         self._build()
-        self.tray = TrayIcon(self.events.put)
+        # 托盘回调要把事件名包成元组：队列统一是「(标签, 参数…)」，消费端
+        # 按 item[0] 分派。裸字符串进去，item[0] 只取到首字母（"menu" -> "m"），
+        # 三条分支全落空——右键不出菜单、点托盘唤不回窗口。
+        self.tray = TrayIcon(lambda kind: self.events.put((kind,)))
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         if start_hidden and self.tray.ok:
             self.root.withdraw()
