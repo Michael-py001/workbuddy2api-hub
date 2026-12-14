@@ -238,6 +238,70 @@ class ProbeTests(unittest.TestCase):
         self.assertIsNone(data)
 
 
+# -------------------------------------------------------------- 发现别的实例
+
+class ScanTests(unittest.TestCase):
+    """扫描只用来**缩小范围**，判据仍然是 /health 里有没有 accounts。
+
+    测试进程自己就是 python.exe，所以它在 127.0.0.1 上起的桩服务会被进程名
+    过滤放进候选，这正是要测的路径。
+    """
+
+    @unittest.skipUnless(os.name == "nt", "扫描靠 iphlpapi，只有 Windows 有")
+    def test_it_finds_a_gateway_listening_on_another_port(self):
+        body = json.dumps({"ok": True, "accounts": 4}).encode()
+        srv = _Server(body)
+        try:
+            found = launcher.list_local_gateways()
+        finally:
+            srv.close()
+        ports = [p for p, _ in found]
+        self.assertIn(srv.port, ports)
+        data = dict(found)[srv.port]
+        self.assertEqual(data["accounts"], 4)
+
+    @unittest.skipUnless(os.name == "nt", "扫描靠 iphlpapi，只有 Windows 有")
+    def test_it_ignores_an_http_service_that_is_not_ours(self):
+        # 同一个 python 进程在听，但不是网关：进程名放它进来，/health 把它踢掉。
+        srv = _Server(json.dumps({"service": "not a gateway"}).encode())
+        try:
+            ports = [p for p, _ in launcher.list_local_gateways()]
+        finally:
+            srv.close()
+        self.assertNotIn(srv.port, ports)
+
+    @unittest.skipUnless(os.name == "nt", "扫描靠 iphlpapi，只有 Windows 有")
+    def test_the_exclude_list_is_honoured(self):
+        srv = _Server(json.dumps({"accounts": 1}).encode())
+        try:
+            ports = [p for p, _ in launcher.list_local_gateways(exclude=(srv.port,))]
+        finally:
+            srv.close()
+        self.assertNotIn(srv.port, ports)
+
+    def test_it_returns_a_list_and_never_raises(self):
+        # 面板每秒都会调它，任何异常都会把轮询打断。
+        found = launcher.list_local_gateways(exclude=("not-a-port", 0, None))
+        self.assertIsInstance(found, list)
+        for item in found:
+            self.assertEqual(len(item), 2)
+            self.assertIsInstance(item[0], int)
+
+    def test_the_result_is_sorted_by_port(self):
+        ports = [p for p, _ in launcher.list_local_gateways()]
+        self.assertEqual(ports, sorted(ports))
+
+    def test_non_windows_degrades_to_empty(self):
+        # Linux 的 CI 腿会 import 这个模块，不能因为 ctypes.windll 不存在就炸。
+        real = os.name
+        try:
+            os.name = "posix"
+            self.assertEqual(launcher._tcp_listeners(), [])
+            self.assertEqual(launcher.list_local_gateways(), [])
+        finally:
+            os.name = real
+
+
 # ------------------------------------------------------------------ 预检
 
 class PreflightTests(unittest.TestCase):
@@ -503,6 +567,54 @@ class TrayAppSourceTests(unittest.TestCase):
             self.assertIsInstance(
                 arg, ast.Tuple,
                 "events.put 的参数必须是元组（第 %d 行）" % node.lineno)
+
+    def test_the_port_entry_takes_effect_without_pressing_a_button(self):
+        # 轮询读的是 gateway.port，而它原先只在点启动/停止/重启时才从输入框
+        # 同步——手填端口后界面纹丝不动。trace 就是那条即时通路。
+        self.assertIn('self.port.trace_add("write"', self.text)
+        start = self.text.index("def _apply_typed_port(self):")
+        body = self.text[start:self.text.index("def _show_found(", start)]
+        self.assertIn("self.gateway.port = port", body)
+
+    def test_the_port_entry_is_debounced(self):
+        # 不防抖的话，输入 8788 会依次切到 8、87、878、8788 四个端口：
+        # 每次重置日志位置、重扫、再提示一遍「这是外部启动的」。
+        self.assertIn("PORT_DEBOUNCE_MS", self.text)
+        self.assertIn("after_cancel(self._port_timer)", self.text)
+        start = self.text.index("def _on_port_typed(")
+        body = self.text[start:self.text.index("def _apply_typed_port(", start)]
+        self.assertNotIn("self.gateway.port = port", body)   # 推迟到防抖之后
+
+    def test_the_scan_only_runs_when_this_port_is_not_ours(self):
+        # 本端口正常时没必要扫；不设这道闸就是每秒白跑一次扫描。
+        start = self.text.index("def _poll_once(self):")
+        body = self.text[start:self.text.index("def _drain(", start)]
+        self.assertIn("list_local_gateways", body)
+        self.assertIn("if state == \"ours\":", body)
+        self.assertIn("SCAN_SECS", body)
+
+    def test_the_found_row_is_consumed_and_can_switch_ports(self):
+        # 扫到的东西必须真能点到：事件要有人收，按钮要真去改端口。
+        self.assertIn('self.events.put(("found", found))', self.text)
+        self.assertIn('elif kind == "found":', self.text)
+        start = self.text.index("def _switch_to(self, port):")
+        body = self.text[start:start + 400]
+        self.assertIn('self.port.set(str(port))', body)
+
+    def test_the_found_row_hides_itself_once_you_switch_to_that_port(self):
+        # 切过去之后队列里可能还压着切换前扫到的旧事件；不剔掉当前端口的话，
+        # 「检测到 8788」会一直挂在「自己就是 8788」的界面上。
+        start = self.text.index("def _show_found(self, ports):")
+        body = self.text[start:self.text.index("def _hide_found(", start)]
+        self.assertIn("p != self.gateway.port", body)
+
+    def test_an_external_gateway_says_why_the_logs_are_missing(self):
+        # 外部启动的实例没有面板会话，/logs 是 401。不能默默空着日志区。
+        start = self.text.index("def _note_external(self):")
+        body = self.text[start:self.text.index("def _apply_result(", start)]
+        self.assertIn("外部启动", body)
+        self.assertIn("拿不到日志", body)
+        self.assertIn("_external_noted", body)      # 只说一次，不每秒刷
 
 
 class StopScopeTests(unittest.TestCase):

@@ -175,6 +175,134 @@ def probe(port, host="127.0.0.1", timeout=2.0):
     return "ours", data
 
 
+# ----------------------------------------------------------------- 发现别的实例
+
+#: 扫描时认的进程名。网关就是个 python 脚本，便携包里的运行时也叫 pythonw.exe。
+PYTHON_PROCS = ("python.exe", "pythonw.exe", "pythonw", "python")
+
+#: 扫描时单个端口的探测上限。空端口要等满这个时间，所以必须比轮询的 1.0s 短。
+SCAN_TIMEOUT = 0.25
+
+#: GetExtendedTcpTable 的常量（iphlpapi.h）。
+_AF_INET = 2
+_TCP_TABLE_OWNER_PID_LISTENER = 3
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+def _tcp_listeners():
+    """[(port, pid)]：本机 IPv4 上处于 LISTEN 的端口。非 Windows 返回 []。
+
+    用 iphlpapi 而不是 netstat 子进程：一次调用 1 毫秒，不用解析文本，也不会
+    因为控制台代码页把输出搞乱。结构体就地声明，模块级不碰 ctypes——Linux 上
+    import 本模块必须照常工作。
+    """
+    if os.name != "nt":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except ImportError:
+        return []
+
+    class MIB_TCPROW_OWNER_PID(ctypes.Structure):
+        _fields_ = [
+            ("dwState", wintypes.DWORD),
+            ("dwLocalAddr", wintypes.DWORD),
+            ("dwLocalPort", wintypes.DWORD),
+            ("dwRemoteAddr", wintypes.DWORD),
+            ("dwRemotePort", wintypes.DWORD),
+            ("dwOwningPid", wintypes.DWORD),
+        ]
+
+    try:
+        iphlpapi = ctypes.windll.iphlpapi
+        size = wintypes.DWORD(0)
+        # 先问大小（必然返回 ERROR_INSUFFICIENT_BUFFER），再按它分配。
+        iphlpapi.GetExtendedTcpTable(None, ctypes.byref(size), False, _AF_INET,
+                                     _TCP_TABLE_OWNER_PID_LISTENER, 0)
+        if not size.value:
+            return []
+        buf = ctypes.create_string_buffer(size.value)
+        rc = iphlpapi.GetExtendedTcpTable(buf, ctypes.byref(size), False,
+                                          _AF_INET,
+                                          _TCP_TABLE_OWNER_PID_LISTENER, 0)
+        if rc != 0:
+            return []
+        count = ctypes.cast(buf, ctypes.POINTER(wintypes.DWORD))[0]
+        rows = ctypes.cast(ctypes.byref(buf, ctypes.sizeof(wintypes.DWORD)),
+                           ctypes.POINTER(MIB_TCPROW_OWNER_PID))
+        out = []
+        for i in range(count):
+            row = rows[i]
+            # dwLocalPort 是网络字节序，放在一个 DWORD 里。
+            port = ((row.dwLocalPort & 0xFF) << 8) | ((row.dwLocalPort >> 8) & 0xFF)
+            if port:
+                out.append((port, int(row.dwOwningPid)))
+        return out
+    except (AttributeError, OSError, ValueError):
+        return []
+
+
+def _pid_name(pid):
+    """pid -> 小写 exe 名；打不开（已退出/无权限）返回 ""。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except ImportError:
+        return ""
+    kernel32 = ctypes.windll.kernel32
+    # 句柄默认被当成 c_int，64 位上会截断成负数，OpenProcess 等于白调。
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not handle:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(len(buf))
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD)]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, buf,
+                                                   ctypes.byref(size)):
+            return ""
+        return os.path.basename(buf.value).lower()
+    except (AttributeError, OSError, ValueError):
+        return ""
+    finally:
+        try:
+            kernel32.CloseHandle(handle)
+        except (AttributeError, OSError):
+            pass
+
+
+def list_local_gateways(host="127.0.0.1", exclude=()):
+    """扫出本机所有真网关，返回 [(port, health_data)]，端口升序。
+
+    先按进程名把候选缩到「python 在听的端口」，再逐个读 /health。判据仍然是
+    probe() 那条——200 且 body 里有 accounts——进程名只用来省掉上百次 socket
+    超时，绝不单独作为判据：别的 python 服务在听端口也不会被误认成网关。
+
+    为什么不能直接遍历全部监听端口：实测空端口每次 probe 要等满超时，本机 145
+    个监听端口就是 72 秒。按进程名过滤后只要 33 毫秒。
+    """
+    skip = {int(p) for p in exclude if str(p).isdigit()}
+    candidates = set()
+    for port, pid in _tcp_listeners():
+        if port in skip:
+            continue
+        if _pid_name(pid) in PYTHON_PROCS:
+            candidates.add(port)
+
+    found = []
+    for port in sorted(candidates):
+        state, data = probe(port, host=host, timeout=SCAN_TIMEOUT)
+        if state == "ours":
+            found.append((port, data))
+    return found
+
+
 def preflight(pythonw, home, port):
     """跑一次 `wb_proxy.py --probe-only`，返回 (exit_code, 输出文本)。
 

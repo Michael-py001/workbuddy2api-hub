@@ -31,6 +31,10 @@ APP_TITLE = "WorkBuddy 网关"
 POLL_MS = 1000          # 后台轮询周期：状态 + 日志
 DRAIN_MS = 150          # 界面从队列取结果的周期
 MAX_LOG_LINES = 2000
+#: 扫别的端口的间隔。扫一次约 0.2 秒，5 秒一次既不卡也不迟钝。
+SCAN_SECS = 5.0
+#: 端口输入框的防抖：停手 0.6 秒才切，否则输入 8788 会切四次端口。
+PORT_DEBOUNCE_MS = 600
 
 WM_TRAY = 0x8001        # 自定义回调消息
 WM_LBUTTONUP = 0x0202
@@ -524,6 +528,14 @@ class TrayApp(object):
         self.stop_poll = threading.Event()
         self.since_id = 0
         self.session_lost = False
+        # 扫描别的端口：只在「本端口不是我们」时跑，每 5 秒一次；发现结果变了
+        # 才推给界面，免得每秒重建按钮。_scan_ports 归后台线程（去重用），
+        # _found_ports 归界面线程（重涂主题时要用）——两者分开，不跨线程写。
+        self._last_scan = 0.0
+        self._scan_ports = []
+        self._found_ports = []
+        self._external_noted = False
+        self._port_timer = None
 
         cfg = launcher.load_config()
         self.gateway = launcher.Gateway(port=cfg["port"])
@@ -625,6 +637,21 @@ class TrayApp(object):
         self.port_entry = ttk.Entry(row, textvariable=self.port, width=8,
                                     style="Md3.TEntry")
         self.port_entry.pack(side="left", padx=(int(theme.SPACE["sm"] * s), 0))
+        # 改端口立即生效：轮询读的是 gateway.port，而它原先只在点启动/停止/
+        # 重启时才从输入框同步，于是手填端口后界面纹丝不动。
+        self.port.trace_add("write", self._on_port_typed)
+
+        # 「检测到别的网关」：平时不占地方，扫到东西才 pack 出来。
+        self.found_row = self._tag_role(tk.Frame(left, bg=t["--panel"]), "--panel")
+        self.found_label = self._tag_role(
+            tk.Label(self.found_row, text="", anchor="w", justify="left",
+                     wraplength=int(260 * s), bg=t["--panel"], fg=t["--dim"],
+                     font=(theme.FONT_UI, theme.TYPE["body"])),
+            "--panel", "--dim")
+        self.found_label.pack(anchor="w")
+        self.found_buttons = self._tag_role(
+            tk.Frame(self.found_row, bg=t["--panel"]), "--panel")
+        self.found_buttons.pack(anchor="w", pady=(int(theme.SPACE["xs"] * s), 0))
 
         self.chk_lan = CheckRow(
             left, "局域网可访问（强制 API Key）", self.lan,
@@ -860,6 +887,9 @@ class TrayApp(object):
             for child in widget.winfo_children():
                 if isinstance(child, FlatButton):
                     child.set_colors(self._ghost_colors(), bg=t["--panel"])
+        # 「检测到别的网关」里的切换按钮是动态建的，按端口重建一次让它们跟上新主题。
+        if self._found_ports:
+            self._show_found(self._found_ports)
         self._apply_style()
         _apply_titlebar_soon(self.root, self.mode == "dark")
 
@@ -943,6 +973,80 @@ class TrayApp(object):
             port = 8788
             self.port.set("8788")
         return port
+
+    def _on_port_typed(self, *_args):
+        """输入框一改就把端口交给轮询用，不用等点按钮。
+
+        边打边改会有中间态（"8"、"87"），所以这里**只排一个防抖定时器**：
+        停手 PORT_DEBOUNCE_MS 之后才真正切过去。否则输入 8788 会依次切到 8、
+        87、878、8788 四个端口，每次都要重置日志位置、重扫、再提示一遍
+        「这是外部启动的」——日志里就是四行重复。
+        """
+        if self._port_timer is not None:
+            try:
+                self.root.after_cancel(self._port_timer)
+            except (AttributeError, tk.TclError):
+                pass
+        self._port_timer = self.root.after(PORT_DEBOUNCE_MS, self._apply_typed_port)
+
+    def _apply_typed_port(self):
+        self._port_timer = None
+        try:
+            port = int(self.port.get())
+        except (TypeError, ValueError):
+            return
+        if not 1 <= port <= 65535:
+            return
+        if port == self.gateway.port:
+            return
+        self.gateway.port = port
+        # 换了端口就是换了目标：旧会话与旧日志位置都不作数了。
+        self.session_lost = False
+        self._external_noted = False
+        self.since_id = 0
+        self._found_ports = []
+        self._scan_ports = []
+        self._last_scan = 0.0
+        self._hide_found()
+        launcher.save_config(port, bool(self.lan.get()))
+
+    # ---- 发现别的网关 ----
+    def _show_found(self, ports):
+        """把「检测到 N 端口上还有网关」那一行画出来。只在新结果时调用。"""
+        # 切过去之后队列里可能还压着一个切换前扫到的旧事件；画之前先把当前
+        # 端口剔掉，否则「检测到 8788」会一直挂在自己就是 8788 的界面上。
+        ports = [p for p in ports if p != self.gateway.port]
+        self._found_ports = ports
+        for child in self.found_buttons.winfo_children():
+            child.destroy()
+        if not ports:
+            self._hide_found()
+            return
+        self.found_label.configure(
+            text="检测到 %s 上还有网关（外部启动）" % "、".join(str(p) for p in ports))
+        s = self.scale
+        for port in ports:
+            btn = FlatButton(
+                self.found_buttons, "切到 %d" % port,
+                command=lambda p=port: self._switch_to(p),
+                colors=self._secondary_colors(),
+                font=(theme.FONT_UI, theme.TYPE["label"]),
+                padding=(int(12 * s), int(5 * s)), bg=self.t["--panel"])
+            btn.pack(side="left", padx=(0, int(theme.SPACE["sm"] * s)))
+        self.found_row.pack(anchor="w", fill="x",
+                            pady=(int(theme.SPACE["md"] * s), 0))
+
+    def _hide_found(self):
+        try:
+            self.found_row.pack_forget()
+        except (AttributeError, tk.TclError):
+            pass
+
+    def _switch_to(self, port):
+        """切到那个端口：改输入框（trace 会同步 gateway.port 并存盘）。"""
+        self.port.set(str(port))
+        self._hint("已切到端口 %d —— 这个网关是外部启动的，状态和账号数能看到，"
+                   "日志拿不到。" % port)
 
     def start_gateway(self):
         if self.busy:
@@ -1033,6 +1137,23 @@ class TrayApp(object):
                 self.since_id = max(self.since_id,
                                     max(e.get("id", 0) for e in entries))
                 self.events.put(("logs", entries))
+            return
+
+        # 本端口不是我们的网关时，才去找别的端口上有没有人开着。
+        # 本端口正常时没必要扫，也就不会每 5 秒白跑一次。
+        if state == "ours":
+            return
+        now = time.time()
+        if now - self._last_scan < SCAN_SECS:
+            return
+        self._last_scan = now
+        try:
+            found = [p for p, _ in launcher.list_local_gateways(exclude=(port,))]
+        except Exception:
+            return
+        if found != self._scan_ports:
+            self._scan_ports = found
+            self.events.put(("found", found))
 
     # ---- 队列消费（Tk 线程）----
     def _drain(self):
@@ -1049,6 +1170,8 @@ class TrayApp(object):
                     self._apply_result(item[1], item[2], item[3])
                 elif kind == "session":
                     self._hint(item[1])
+                elif kind == "found":
+                    self._show_found(item[1])
                 elif kind == "show":
                     self.show_window()
                 elif kind == "menu":
@@ -1077,12 +1200,26 @@ class TrayApp(object):
             else:
                 self._set_status("已在运行（外部启动）· %d 个账号" % accounts,
                                  "running")
+                self._note_external()
         elif state == "foreign":
             self._set_status("端口 %d 被别的程序占用" % self.gateway.port, "error")
         elif state == "silent":
             self._set_status("端口 %d 无响应（可能卡住）" % self.gateway.port, "error")
         else:
             self._set_status("未运行", "stopped")
+
+    def _note_external(self):
+        """外部启动的网关拿不到日志——说清原因，只说一次。
+
+        /logs 要面板会话，而 token 是面板拉起网关时经 WB_TRAY_TOKEN 注入的。
+        外部实例没有这个 token，只有口令登录这一条路，而面板不存也不问口令。
+        """
+        if self._external_noted:
+            return
+        self._external_noted = True
+        self._hint("端口 %d 上的网关是外部启动的，面板没有它的会话，所以拿不到日志。"
+                   "要看日志：在面板里重启一次网关（会由面板接管），"
+                   "或打开网页看板。" % self.gateway.port)
 
     def _apply_result(self, label, ok, msg):
         self._set_busy(False)
@@ -1092,6 +1229,10 @@ class TrayApp(object):
                 self._set_status("运行中", "running")
                 self.since_id = 0
                 self.session_lost = False
+                self._external_noted = False
+                self._found_ports = []
+                self._scan_ports = []
+                self._hide_found()
                 if self.lan.get():
                     key = launcher.lan_key()
                     if key:
@@ -1099,6 +1240,8 @@ class TrayApp(object):
             elif label == "stop":
                 self._set_status("未运行", "stopped")
                 self.key_text.set("")
+                # 停掉之后立刻重扫，别等下一个 5 秒窗口。
+                self._last_scan = 0.0
         else:
             self._set_status("启动失败" if label != "stop" else "停止失败", "error")
 
