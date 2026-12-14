@@ -24,6 +24,7 @@ TRAY_DIR = os.path.join(ROOT, "release", "tray")
 sys.path.insert(0, TRAY_DIR)
 
 import tray_launcher as launcher  # noqa: E402
+import tray_theme as theme  # noqa: E402
 
 
 # ------------------------------------------------------------------ 小工具
@@ -364,7 +365,7 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="tray-cfg-") as home:
             self.assertTrue(launcher.save_config(8799, True, home=home))
             got = launcher.load_config(home=home)
-            self.assertEqual(got, {"port": 8799, "lan": True})
+            self.assertEqual(got, {"port": 8799, "lan": True, "theme": "light"})
 
     def test_a_corrupt_file_falls_back_to_defaults(self):
         with tempfile.TemporaryDirectory(prefix="tray-cfg-") as home:
@@ -373,7 +374,7 @@ class ConfigTests(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write("{not json")
             self.assertEqual(launcher.load_config(home=home),
-                             {"port": 8788, "lan": False})
+                             {"port": 8788, "lan": False, "theme": "light"})
 
     def test_an_out_of_range_port_is_ignored(self):
         with tempfile.TemporaryDirectory(prefix="tray-cfg-") as home:
@@ -399,7 +400,8 @@ class TrayAppSourceTests(unittest.TestCase):
     def test_it_imports_only_the_stdlib_and_its_own_module(self):
         allowed = {"os", "queue", "sys", "threading", "time", "tkinter",
                    "ctypes", "winreg", "json", "subprocess", "secrets",
-                   "urllib", "socket", "shutil", "tray_launcher"}
+                   "urllib", "socket", "shutil", "math",
+                   "tray_launcher", "tray_theme"}
         got = set()
         for node in ast.walk(self.tree):
             if isinstance(node, ast.Import):
@@ -429,6 +431,30 @@ class TrayAppSourceTests(unittest.TestCase):
         self.assertIn("withdraw()", body)
         self.assertNotIn("destroy", body)
         self.assertIn("quit_app()", body)      # 没有托盘时的退路
+
+    def test_dpi_awareness_runs_before_the_root_window_exists(self):
+        # 迟了 Windows 已经把进程当 DPI-unaware，整窗是位图拉伸出来的。
+        body = self.text.split("def main(", 1)[1]
+        # main() 里第一处 tk.Tk() 在「已有实例」的提示分支，不参与窗口构建；
+        # 真正要紧的是：DPI 声明必须早于主窗口那一行。
+        main_root = body.rindex("root = tk.Tk()")
+        self.assertLess(body.index("enable_dpi_awareness()"), main_root)
+
+    def test_the_ui_uses_flat_rectangles(self):
+        # 矩形按钮：Tk 的 Canvas 没有抗锯齿，圆角必然露阶梯状锯齿，所以按钮
+        # 与复选框都走直角。这条钉住「别再把圆角 Canvas 自绘加回来」。
+        self.assertIn("class FlatButton(tk.Button)", self.text)
+        self.assertIn("class CheckRow(tk.Frame)", self.text)
+        self.assertNotIn("class PillButton", self.text)
+        self.assertNotIn("ttk.Checkbutton(", self.text)
+        # 没有逐像素合成，就没有「布局未完成时画出 1x1」那类坑。
+        # 注释里可以提到 PhotoImage，代码里不能真去构造它。
+        self.assertNotIn("PhotoImage(", self.text)
+
+    def test_the_dark_mode_is_persisted_and_wired_to_a_button(self):
+        self.assertIn("def toggle_mode(self):", self.text)
+        self.assertIn("theme=self.mode", self.text)
+        self.assertIn('self.mode == "dark"', self.text)
 
     def test_the_selftest_flag_never_opens_a_window(self):
         # 打包脚本靠 --selftest 判断 exe 真能起；它必须先于任何 Tk 创建返回。
@@ -488,6 +514,92 @@ class StopScopeTests(unittest.TestCase):
         self.assertIn("8788", script)      # 没写 --port 的按默认端口算
         # 不许退化成「匹配到就全杀」的老写法。
         self.assertNotIn("if ($p) { $p | ForEach-Object { Stop-Process", script)
+
+
+class ThemeTests(unittest.TestCase):
+    """tray_theme 是纯数据模块：CI 的 ubuntu 腿没有 tkinter，靠它来验配色。
+
+    这些不是快照断言——对比度是按 WCAG 公式真算出来的，谁把某个色值改坏都会红。
+    """
+
+    def test_the_module_imports_nothing_at_all(self):
+        # 没有 import 才保证它能在没有 tkinter 的机器上被真正 import。
+        path = os.path.join(TRAY_DIR, "tray_theme.py")
+        with open(path, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        imports = [n for n in ast.walk(tree)
+                   if isinstance(n, (ast.Import, ast.ImportFrom))]
+        self.assertEqual(imports, [])
+
+    def test_both_modes_carry_exactly_the_same_keys(self):
+        # 少一个键 = 深色下某个控件掉回默认灰，这种问题很难在浅色截图里发现。
+        self.assertEqual(sorted(theme.LIGHT), sorted(theme.DARK))
+        self.assertTrue(theme.LIGHT)
+
+    def test_contrast_meets_wcag_aa_for_every_pair_the_ui_uses(self):
+        for name, toks in (("light", theme.LIGHT), ("dark", theme.DARK)):
+            pairs = [
+                ("--fg", "--bg", 7.0),
+                ("--dim", "--bg", 4.5),
+                ("--accent", "--bg", 4.5),
+                ("--on-accent", "--accent", 4.5),
+                ("--bad", "--bg", 4.5),
+                ("--warn", "--bg", 4.5),
+                ("--fg", "--panel", 7.0),
+                ("--dim", "--panel2", 4.5),
+            ]
+            for fg, bg, floor in pairs:
+                ratio = theme.contrast(toks[fg], toks[bg])
+                self.assertGreaterEqual(
+                    ratio, floor,
+                    "%s: %s on %s 只有 %.2f:1（要求 %.1f）" % (name, fg, bg, ratio, floor))
+
+    def test_tokens_never_raise_on_junk(self):
+        self.assertIs(theme.tokens("dark"), theme.DARK)
+        self.assertIs(theme.tokens("DARK"), theme.DARK)
+        self.assertIs(theme.tokens(" dark "), theme.DARK)
+        for junk in ("", None, "purple", 0, [], {}):
+            self.assertIs(theme.tokens(junk), theme.LIGHT)
+
+    def test_font_scale_is_clamped(self):
+        self.assertAlmostEqual(theme.font_scale(96), 1.0)
+        self.assertAlmostEqual(theme.font_scale(120), 1.25)
+        self.assertAlmostEqual(theme.font_scale(144), 1.5)
+        self.assertAlmostEqual(theme.font_scale(0), 1.0)
+        self.assertAlmostEqual(theme.font_scale(-96), 1.0)
+        self.assertAlmostEqual(theme.font_scale(None), 1.0)
+        self.assertAlmostEqual(theme.font_scale(10000), 3.0)
+
+    def test_contrast_rejects_what_it_cannot_parse(self):
+        self.assertEqual(theme.contrast("rgba(0,0,0,.5)", "#ffffff"), 0.0)
+        self.assertEqual(theme.contrast("#fff", "#ffffff"), 0.0)
+
+
+class ThemePersistenceTests(unittest.TestCase):
+    def test_theme_survives_a_save_that_does_not_mention_it(self):
+        # 启动/停止网关时调的是 save_config(port, lan)，不带 theme；
+        # 如果它整份重写，用户选的深色会在点一次启动后悄悄变回浅色。
+        with tempfile.TemporaryDirectory(prefix="tray-theme-") as home:
+            launcher.save_config(8799, True, theme="dark", home=home)
+            self.assertEqual(launcher.load_config(home=home)["theme"], "dark")
+            launcher.save_config(8788, False, home=home)
+            got = launcher.load_config(home=home)
+            self.assertEqual(got["theme"], "dark")
+            self.assertEqual(got["port"], 8788)
+            self.assertFalse(got["lan"])
+
+    def test_an_unknown_theme_falls_back_to_light(self):
+        with tempfile.TemporaryDirectory(prefix="tray-theme-") as home:
+            launcher.save_config(8788, False, theme="purple", home=home)
+            self.assertEqual(launcher.load_config(home=home)["theme"], "light")
+
+    def test_a_missing_theme_key_defaults_to_light(self):
+        with tempfile.TemporaryDirectory(prefix="tray-theme-") as home:
+            path = launcher.config_path(home)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"port": 8788, "lan": False}, fh)
+            self.assertEqual(launcher.load_config(home=home)["theme"], "light")
 
 
 class BuildScriptTests(unittest.TestCase):

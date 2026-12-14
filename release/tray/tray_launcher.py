@@ -493,9 +493,9 @@ def config_path(home=None):
 
 
 def load_config(home=None):
-    """{port, lan}。文件坏了就当默认值，不让界面起不来。"""
+    """{port, lan, theme}。文件坏了就当默认值，不让界面起不来。"""
     path = config_path(home)
-    out = {"port": 8788, "lan": False}
+    out = {"port": 8788, "lan": False, "theme": "light"}
     if not path or not os.path.isfile(path):
         return out
     try:
@@ -511,18 +511,41 @@ def load_config(home=None):
         if 1 <= port <= 65535:
             out["port"] = port
         out["lan"] = bool(data.get("lan"))
+        # 只认 light/dark：配置文件里一个怪字符串不该把界面搞崩。
+        theme = str(data.get("theme") or "").strip().lower()
+        if theme in ("light", "dark"):
+            out["theme"] = theme
     return out
 
 
-def save_config(port, lan, home=None):
+def save_config(port, lan, theme=None, home=None):
+    """写入 port/lan（以及可选的 theme），返回是否成功。
+
+    读-合并-写：这个文件还存着别的键（theme），整份重写会把它们冲掉。
+    `theme=None` 表示「这次不改主题」，老的 `save_config(port, lan)` 调用
+    因此行为不变。
+    """
     path = config_path(home)
     if not path:
         return False
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        data = {}
+        if os.path.isfile(path):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    existing = json.load(fh)
+                if isinstance(existing, dict):
+                    data = existing
+            except (OSError, ValueError):
+                data = {}
+        data["port"] = int(port)
+        data["lan"] = bool(lan)
+        if theme is not None:
+            data["theme"] = "dark" if str(theme).strip().lower() == "dark" else "light"
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"port": int(port), "lan": bool(lan)}, fh)
+            json.dump(data, fh)
         os.replace(tmp, path)
         return True
     except OSError:

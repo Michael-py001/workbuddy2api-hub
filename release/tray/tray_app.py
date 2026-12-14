@@ -10,6 +10,7 @@
 后台线程。只用标准库 + tkinter + ctypes，没有任何第三方依赖。
 """
 
+import math
 import os
 import queue
 import subprocess
@@ -18,11 +19,13 @@ import threading
 import time
 
 import tkinter as tk
+from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import tray_launcher as launcher
+import tray_theme as theme
 
 APP_TITLE = "WorkBuddy 网关"
 POLL_MS = 1000          # 后台轮询周期：状态 + 日志
@@ -311,6 +314,208 @@ class TrayIcon(object):
 
 # ------------------------------------------------------------------- 主窗口
 
+class FlatButton(tk.Button):
+    """扁平矩形按钮。
+
+    不用 Canvas 自绘：Tk 的 Canvas 完全没有抗锯齿，任何圆角都会露阶梯状锯齿，
+    而自己写像素级抗锯齿（PhotoImage 逐像素混色）既慢又容易在布局未完成时
+    画错尺寸。矩形按钮没有这个问题——直边本来就不需要抗锯齿。
+
+    `tk.Button` 配 `relief="flat"` 就是纯色块，配 hover 变色即可。
+    """
+
+    def __init__(self, master, text, command=None, *, colors,
+                 font=None, padding=(16, 8), bg=None, anchor="center"):
+        self.colors = dict(colors)          # bg/fg/hover/disabled_bg/disabled_fg
+        self._bg = bg
+        self._enabled = True
+        super(FlatButton, self).__init__(
+            master, text=text, command=self._on_click,
+            relief="flat", borderwidth=0, highlightthickness=0,
+            padx=padding[0], pady=padding[1], anchor=anchor,
+            cursor="hand2",
+            bg=self.colors["bg"], fg=self.colors["fg"],
+            activebackground=self.colors.get("hover", self.colors["bg"]),
+            activeforeground=self.colors["fg"],
+            disabledforeground=self.colors.get("disabled_fg", self.colors["fg"]),
+            font=font or (theme.FONT_UI, theme.TYPE["body"]))
+        self._command = command
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+
+    def _on_click(self):
+        if self._enabled and self._command:
+            self._command()
+
+    def _on_enter(self, _event):
+        if self._enabled:
+            self.configure(bg=self.colors.get("hover", self.colors["bg"]),
+                           cursor="hand2")
+
+    def _on_leave(self, _event):
+        if self._enabled:
+            self.configure(bg=self.colors["bg"])
+
+    def set_text(self, text):
+        self.configure(text=text)
+
+    def set_enabled(self, enabled):
+        enabled = bool(enabled)
+        if enabled == self._enabled:
+            return
+        self._enabled = enabled
+        self.configure(state="normal" if enabled else "disabled",
+                       bg=self.colors["bg"] if enabled
+                       else self.colors.get("disabled_bg", self.colors["bg"]),
+                       cursor="hand2" if enabled else "")
+
+    def set_colors(self, colors, bg=None):
+        self.colors = dict(colors)
+        if bg is not None:
+            self._bg = bg
+        self.configure(bg=self.colors["bg"], fg=self.colors["fg"],
+                       activebackground=self.colors.get("hover", self.colors["bg"]),
+                       activeforeground=self.colors["fg"],
+                       disabledforeground=self.colors.get(
+                           "disabled_fg", self.colors["fg"]))
+        if not self._enabled:
+            self.configure(bg=self.colors.get("disabled_bg", self.colors["bg"]))
+
+
+class CheckRow(tk.Frame):
+    """复选框：方框 + 文字，点击切换。
+
+    clam 的 Checkbutton 指示器是位图元素，`indicatorbackground` 写进去也不
+    生效（实测能查出来、画出来还是灰方块）。这里用两个矩形自绘：未选中是
+    浅色块，选中是主色块 + 一个勾。矩形没有圆角，因此没有锯齿问题。
+    """
+
+    BOX = 16
+
+    def __init__(self, master, text, variable, command=None, *, colors,
+                 font=None, bg=None):
+        self.colors = dict(colors)
+        self.variable = variable
+        self._command = command
+        self._text = text
+        self._font = font or (theme.FONT_UI, theme.TYPE["body"])
+        self._bg = bg
+        super(CheckRow, self).__init__(master, bg=bg, cursor="hand2")
+        self._box = tk.Canvas(self, width=self.BOX, height=self.BOX,
+                              highlightthickness=0, borderwidth=0, bg=bg)
+        self._box.pack(side="left")
+        self._label = tk.Label(self, text=text, bg=bg, fg=self.colors["fg"],
+                               font=self._font)
+        self._label.pack(side="left", padx=(8, 0))
+        for widget in (self, self._box, self._label):
+            widget.bind("<Button-1>", self._toggle)
+        self.variable.trace_add("write", lambda *_: self._redraw())
+        self._redraw()
+
+    def _toggle(self, _event=None):
+        self.variable.set(not bool(self.variable.get()))
+        if self._command:
+            self._command()
+
+    def _redraw(self):
+        self._box.delete("all")
+        size = self.BOX
+        checked = bool(self.variable.get())
+        fill = self.colors["accent"] if checked else self.colors["surface"]
+        self._box.create_rectangle(0, 0, size, size, fill=fill, outline=fill)
+        if checked:
+            self._box.create_line(
+                size * 0.26, size * 0.52, size * 0.44, size * 0.72,
+                size * 0.76, size * 0.30,
+                fill=self.colors["on_accent"], width=2,
+                capstyle="projecting", joinstyle="miter")
+
+    def set_colors(self, colors, bg=None):
+        self.colors = dict(colors)
+        if bg is not None:
+            self._bg = bg
+            self.configure(bg=bg)
+            self._box.configure(bg=bg)
+            self._label.configure(bg=bg)
+        self._label.configure(fg=self.colors["fg"])
+        self._redraw()
+
+
+def _hex_to_colorref(hex_color):
+    """`#rrggbb` → Win32 的 COLORREF（0x00BBGGRR）。"""
+    text = hex_color.lstrip("#")
+    r, g, b = (int(text[i:i + 2], 16) for i in (0, 2, 4))
+    return (b << 16) | (g << 8) | r
+
+
+def apply_titlebar(root, dark):
+    """让 Windows 的标题栏跟随深浅色。
+
+    不处理的话，深色主题配一条雪白的标题栏，比整个界面没换主题还扎眼。
+    Win10 1809+ 走 DWMWA_USE_IMMERSIVE_DARK_MODE，老系统上这个调用直接失败，
+    静默忽略即可——标题栏保持系统原样，功能不受影响。
+
+    句柄必须取**顶层**窗口：`winfo_id()` 给的是 Tk 的内部子窗口，DWM 属性
+    打在它上面没有效果。GetAncestor(GA_ROOT) 才拿得到带标题栏的那个。
+    调用也要等窗口真正映射出来之后（见 `_apply_titlebar_soon`）。
+    """
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        hwnd = ctypes.windll.user32.GetAncestor(root.winfo_id(), 2)   # GA_ROOT
+        if not hwnd:
+            return
+        value = ctypes.c_int(1 if dark else 0)
+        for attribute in (20, 19):        # 20 = 新版, 19 = 1809~1903
+            if ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, attribute, ctypes.byref(value),
+                    ctypes.sizeof(value)) == 0:
+                return
+    except Exception:
+        pass
+
+
+def _apply_titlebar_soon(root, dark, attempts=6):
+    """映射完成后再刷标题栏。
+
+    Tk 建窗口和窗口真正被 DWM 合成之间有几帧的空档，太早调用会被静默丢弃。
+    重试几次比睡一个固定时长更稳——慢机器上也不会漏。
+    """
+    def tick(left):
+        apply_titlebar(root, dark)
+        if left > 1:
+            root.after(120, lambda: tick(left - 1))
+    tick(attempts)
+
+
+def enable_dpi_awareness():
+    """让 Windows 把本进程当 DPI-aware，返回它报告的 DPI。
+
+    不调这个，150% 缩放的机器上整个窗口是位图拉伸出来的——字发虚、比例偏小，
+    换什么配色都救不回来。必须在创建 Tk 根窗口**之前**调用。
+
+    先试 per-monitor v2（shcore），再退回系统级（user32），都失败就静默继续：
+    非 Windows 或老系统上界面仍然可用，只是不缩放。
+    """
+    if os.name != "nt":
+        return theme.BASE_DPI
+    try:
+        import ctypes
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            ctypes.windll.user32.SetProcessDPIAware()
+        hdc = ctypes.windll.user32.GetDC(0)
+        try:
+            dpi = ctypes.windll.gdi32.GetDeviceCaps(hdc, 88)   # LOGPIXELSX
+        finally:
+            ctypes.windll.user32.ReleaseDC(0, hdc)
+        return float(dpi) if dpi and dpi > 0 else theme.BASE_DPI
+    except Exception:
+        return theme.BASE_DPI
+
+
 class TrayApp(object):
     def __init__(self, root, start_hidden=False):
         self.root = root
@@ -329,6 +534,9 @@ class TrayApp(object):
         self.status_text = tk.StringVar(value="正在检查…")
         self.status_kind = "idle"
         self.key_text = tk.StringVar(value="")
+        self.mode = theme.normalize_mode(cfg.get("theme"))
+        self.scale = theme.font_scale(root.winfo_fpixels("1i"))
+        self.t = theme.tokens(self.mode)
 
         self._build()
         self.tray = TrayIcon(self.events.put)
@@ -346,82 +554,326 @@ class TrayApp(object):
 
     # ---- 界面 ----
     def _build(self):
+        t = self.t
         self.root.title(APP_TITLE)
-        self.root.geometry("960x620")
-        self.root.minsize(820, 520)
+        self.root.configure(bg=t["--bg"])
+        s = self.scale
+        self.root.geometry("%dx%d" % (int(1000 * s), int(660 * s)))
+        self.root.minsize(int(860 * s), int(560 * s))
 
-        outer = ttk.Frame(self.root, padding=12)
-        outer.pack(fill="both", expand=True)
+        self._apply_style()
 
-        left = ttk.Frame(outer, width=290)
-        left.pack(side="left", fill="y", padx=(0, 12))
+        pad = int(theme.SPACE["lg"] * s)
+        outer = self._tag_role(tk.Frame(self.root, bg=t["--bg"]), "--bg")
+        outer.pack(fill="both", expand=True, padx=pad, pady=pad)
+
+        # ---- 顶部 app bar ----
+        bar = self._tag_role(tk.Frame(outer, bg=t["--bg"]), "--bg")
+        bar.pack(fill="x", pady=(0, int(theme.SPACE["md"] * s)))
+        self._tag_role(tk.Label(bar, text="WorkBuddy", bg=t["--bg"], fg=t["--fg"],
+                                font=(theme.FONT_UI_BOLD, theme.TYPE["title"])),
+                       "--bg", "--fg").pack(side="left")
+        self._tag_role(tk.Label(bar, text="网关控制台", bg=t["--bg"], fg=t["--dim"],
+                                font=(theme.FONT_UI, theme.TYPE["body"])),
+                       "--bg", "--dim").pack(
+            side="left", padx=(int(theme.SPACE["sm"] * s), 0), pady=(6, 0))
+
+        self.btn_mode = FlatButton(
+            bar, self._mode_label(), command=self.toggle_mode,
+            colors=self._ghost_colors(), font=(theme.FONT_UI, theme.TYPE["label"]),
+            padding=(int(12 * s), int(5 * s)), bg=t["--bg"])
+        self.btn_mode.pack(side="right")
+        self.btn_dashboard = FlatButton(
+            bar, "打开看板", command=self.open_dashboard,
+            colors=self._secondary_colors(), font=(theme.FONT_UI, theme.TYPE["label"]),
+            padding=(int(14 * s), int(6 * s)), bg=t["--bg"])
+        self.btn_dashboard.pack(side="right", padx=(0, int(theme.SPACE["sm"] * s)))
+
+        # ---- 主体：左控制列 / 右日志 ----
+        body = self._tag_role(tk.Frame(outer, bg=t["--bg"]), "--bg")
+        body.pack(fill="both", expand=True)
+
+        # 卡片是矩形：直角边框是纯水平/垂直线，不受 Canvas 抗锯齿影响，
+        # 所以这里可以用 1px 描边把卡片和背景分开（圆角控件则不行）。
+        left = self._tag_role(tk.Frame(body, bg=t["--panel"],
+                                       padx=int(theme.SPACE["lg"] * s),
+                                       pady=int(theme.SPACE["lg"] * s),
+                                       highlightthickness=1,
+                                       highlightbackground=t["--line"],
+                                       highlightcolor=t["--line"]), "--panel")
+        left.pack(side="left", fill="y")
         left.pack_propagate(False)
+        left.configure(width=int(300 * s))
+        self._card = left
 
-        ttk.Label(left, text="状态", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        self.status_label = tk.Label(left, textvariable=self.status_text,
-                                     anchor="w", justify="left", wraplength=270,
-                                     font=("Segoe UI", 11, "bold"), fg="#666")
-        self.status_label.pack(anchor="w", pady=(2, 10))
+        # 状态胶囊
+        self.status_pill = FlatButton(
+            left, "正在检查…", colors=self._status_colors("idle"),
+            font=(theme.FONT_UI_BOLD, theme.TYPE["body"]),
+            padding=(int(14 * s), int(7 * s)), bg=t["--panel"])
+        self.status_pill.pack(anchor="w", pady=(0, int(theme.SPACE["lg"] * s)))
 
-        row = ttk.Frame(left)
+        # 端口
+        row = self._tag_role(tk.Frame(left, bg=t["--panel"]), "--panel")
         row.pack(anchor="w", fill="x")
-        ttk.Label(row, text="端口").pack(side="left")
-        self.port_entry = ttk.Entry(row, textvariable=self.port, width=8)
-        self.port_entry.pack(side="left", padx=(6, 0))
+        self._tag_role(tk.Label(row, text="端口", bg=t["--panel"], fg=t["--dim"],
+                                font=(theme.FONT_UI, theme.TYPE["body"])),
+                       "--panel", "--dim").pack(side="left")
+        self.port_entry = ttk.Entry(row, textvariable=self.port, width=8,
+                                    style="Md3.TEntry")
+        self.port_entry.pack(side="left", padx=(int(theme.SPACE["sm"] * s), 0))
 
-        ttk.Checkbutton(left, text="局域网可访问（强制 API Key）",
-                        variable=self.lan,
-                        command=self._on_lan_toggle).pack(anchor="w", pady=(8, 0))
+        self.chk_lan = CheckRow(
+            left, "局域网可访问（强制 API Key）", self.lan,
+            command=self._on_lan_toggle, colors=self._check_colors(),
+            font=(theme.FONT_UI, theme.TYPE["body"]), bg=t["--panel"])
+        self.chk_lan.pack(anchor="w", pady=(int(theme.SPACE["md"] * s), 0))
 
-        btns = ttk.Frame(left)
-        btns.pack(anchor="w", fill="x", pady=(12, 0))
-        self.btn_start = ttk.Button(btns, text="启动", command=self.start_gateway)
-        self.btn_start.pack(fill="x", pady=2)
-        self.btn_stop = ttk.Button(btns, text="停止", command=self.stop_gateway)
-        self.btn_stop.pack(fill="x", pady=2)
-        self.btn_restart = ttk.Button(btns, text="重启", command=self.restart_gateway)
-        self.btn_restart.pack(fill="x", pady=2)
-        ttk.Button(btns, text="打开网页看板", command=self.open_dashboard).pack(
-            fill="x", pady=(10, 2))
+        # 主操作
+        self.btn_start = FlatButton(
+            left, "启动网关", command=self.start_gateway,
+            colors=self._primary_colors(),
+            font=(theme.FONT_UI_BOLD, theme.TYPE["subtitle"]),
+            padding=(int(16 * s), int(10 * s)), bg=t["--panel"])
+        self.btn_start.pack(fill="x", pady=(int(theme.SPACE["lg"] * s), int(theme.SPACE["sm"] * s)))
 
-        ttk.Separator(left).pack(fill="x", pady=12)
-        ttk.Checkbutton(left, text="开机自动启动到托盘",
-                        variable=self.autostart,
-                        command=self._on_autostart).pack(anchor="w")
+        for text, cmd in (("停止", self.stop_gateway), ("重启", self.restart_gateway)):
+            btn = FlatButton(left, text, command=cmd, colors=self._secondary_colors(),
+                             font=(theme.FONT_UI, theme.TYPE["body"]),
+                             padding=(int(16 * s), int(8 * s)), bg=t["--panel"])
+            btn.pack(fill="x", pady=int(theme.SPACE["xs"] * s))
+            if text == "停止":
+                self.btn_stop = btn
+            else:
+                self.btn_restart = btn
 
-        self.key_label = tk.Label(left, textvariable=self.key_text, anchor="w",
-                                  justify="left", wraplength=270,
-                                  font=("Consolas", 8), fg="#444")
-        self.key_label.pack(anchor="w", pady=(10, 0))
+        self.chk_autostart = CheckRow(
+            left, "开机自动启动到托盘", self.autostart,
+            command=self._on_autostart, colors=self._check_colors(),
+            font=(theme.FONT_UI, theme.TYPE["body"]), bg=t["--panel"])
+        self.chk_autostart.pack(anchor="w", pady=(int(theme.SPACE["lg"] * s), 0))
 
-        right = ttk.Frame(outer)
-        right.pack(side="left", fill="both", expand=True)
+        self.key_label = self._tag_role(
+            tk.Label(left, textvariable=self.key_text, anchor="w",
+                     justify="left", wraplength=int(260 * s),
+                     bg=t["--panel"], fg=t["--dim"],
+                     font=(theme.FONT_MONO, theme.TYPE["mono"])),
+            "--panel", "--dim")
+        self.key_label.pack(anchor="w", pady=(int(theme.SPACE["md"] * s), 0))
 
-        bar = ttk.Frame(right)
-        bar.pack(fill="x", pady=(0, 6))
-        ttk.Label(bar, text="运行日志").pack(side="left")
-        ttk.Button(bar, text="清空", width=6,
-                   command=self.clear_logs).pack(side="right", padx=(6, 0))
-        ttk.Button(bar, text="复制", width=6,
-                   command=self.copy_logs).pack(side="right")
-        ttk.Checkbutton(bar, text="自动滚动",
-                        variable=self.autoscroll).pack(side="right", padx=(0, 10))
+        # ---- 日志卡片 ----
+        right = self._tag_role(tk.Frame(body, bg=t["--panel"],
+                                        padx=int(theme.SPACE["md"] * s),
+                                        pady=int(theme.SPACE["md"] * s),
+                                        highlightthickness=1,
+                                        highlightbackground=t["--line"],
+                                        highlightcolor=t["--line"]), "--panel")
+        right.pack(side="left", fill="both", expand=True,
+                   padx=(int(theme.SPACE["md"] * s), 0))
+        self._log_card = right
 
-        self.log = tk.Text(right, wrap="none", font=("Consolas", 9),
-                           background="#1e1e1e", foreground="#d4d4d4",
-                           insertbackground="#d4d4d4", borderwidth=0)
-        scroll = ttk.Scrollbar(right, orient="vertical", command=self.log.yview)
+        head = self._tag_role(tk.Frame(right, bg=t["--panel"]), "--panel")
+        head.pack(fill="x", pady=(0, int(theme.SPACE["sm"] * s)))
+        self._tag_role(tk.Label(head, text="运行日志", bg=t["--panel"], fg=t["--fg"],
+                                font=(theme.FONT_UI_BOLD, theme.TYPE["subtitle"])),
+                       "--panel", "--fg").pack(side="left")
+        for text, cmd in (("清空", self.clear_logs), ("复制", self.copy_logs)):
+            FlatButton(head, text, command=cmd, colors=self._ghost_colors(),
+                       font=(theme.FONT_UI, theme.TYPE["label"]),
+                       padding=(int(10 * s), int(4 * s)), bg=t["--panel"]).pack(
+                side="right", padx=(int(theme.SPACE["xs"] * s), 0))
+        self.chk_scroll = CheckRow(
+            head, "自动滚动", self.autoscroll, colors=self._check_colors(),
+            font=(theme.FONT_UI, theme.TYPE["label"]), bg=t["--panel"])
+        self.chk_scroll.pack(side="right", padx=(0, int(theme.SPACE["sm"] * s)))
+
+        self.log = tk.Text(right, wrap="none", borderwidth=0, highlightthickness=0,
+                           font=(theme.FONT_MONO, theme.TYPE["mono"]),
+                           padx=int(theme.SPACE["sm"] * s), pady=int(theme.SPACE["sm"] * s))
+        scroll = ttk.Scrollbar(right, orient="vertical", command=self.log.yview,
+                               style="Md3.Vertical.TScrollbar")
         self.log.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.log.pack(side="left", fill="both", expand=True)
-        self.log.tag_configure("ERROR", foreground="#f48771")
-        self.log.tag_configure("WARN", foreground="#dcdcaa")
-        self.log.tag_configure("INFO", foreground="#d4d4d4")
-        self.log.tag_configure("hint", foreground="#7f9fbf")
         self.log.configure(state="disabled")
+        self._paint_log()
 
         self._hint("关闭本窗口只会收进托盘，网关继续运行；"
                    "要真正退出请用托盘菜单的「退出」。")
+        _apply_titlebar_soon(self.root, self.mode == "dark")
+
+    # ---- 主题 ----
+    def _mode_label(self):
+        return "深色" if self.mode == "dark" else "浅色"
+
+    def _primary_colors(self):
+        t = self.t
+        return {"bg": t["--accent"], "fg": t["--on-accent"],
+                "hover": t["--accent-hover"],
+                "disabled_bg": t["--panel3"], "disabled_fg": t["--dim-light"]}
+
+    def _secondary_colors(self):
+        t = self.t
+        # 不用描边：Canvas 无抗锯齿，1px 圆角边会露锯齿。改用 panel3 的
+        # 色块与 panel 卡片拉开层次，这正是 Material 3 的 filled 按钮做法。
+        return {"bg": t["--panel3"], "fg": t["--fg"],
+                "hover": t["--line"],
+                "disabled_bg": t["--panel2"], "disabled_fg": t["--dim-light"]}
+
+    def _ghost_colors(self):
+        t = self.t
+        return {"bg": t["--panel"], "fg": t["--dim"], "hover": t["--panel3"],
+                "disabled_bg": t["--panel"], "disabled_fg": t["--dim-light"]}
+
+    def _check_colors(self):
+        t = self.t
+        return {"accent": t["--accent"], "on_accent": t["--on-accent"],
+                "surface": t["--panel3"], "surface_bg": t["--panel"],
+                "line": t["--line"], "fg": t["--fg"]}
+
+    def _status_colors(self, kind):
+        t = self.t
+        if kind == "running":
+            return {"bg": t["--accent2-soft"], "fg": t["--accent2"]}
+        if kind == "error":
+            return {"bg": t["--bad-soft"], "fg": t["--bad"]}
+        if kind == "starting":
+            return {"bg": t["--think-soft"], "fg": t["--think"]}
+        return {"bg": t["--panel2"], "fg": t["--dim"]}
+
+    def _apply_style(self):
+        """把 token 灌进 ttk。clam 是唯一允许改颜色的内置主题。"""
+        t = self.t
+        s = self.scale
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure(".", background=t["--bg"], foreground=t["--fg"],
+                        fieldbackground=t["--panel2"], bordercolor=t["--line"],
+                        font=(theme.FONT_UI, theme.TYPE["body"]))
+        style.configure("TFrame", background=t["--bg"])
+        style.configure("TLabel", background=t["--bg"], foreground=t["--fg"])
+        style.configure("Md3.TEntry", fieldbackground=t["--panel2"],
+                        background=t["--panel2"], foreground=t["--fg"],
+                        bordercolor=t["--line"], lightcolor=t["--panel2"],
+                        darkcolor=t["--panel2"],
+                        insertcolor=t["--fg"], padding=int(6 * s))
+        style.map("Md3.TEntry",
+                  bordercolor=[("focus", t["--accent"]), ("!focus", t["--line"])],
+                  lightcolor=[("focus", t["--accent"]), ("!focus", t["--panel2"])],
+                  darkcolor=[("focus", t["--accent"]), ("!focus", t["--panel2"])])
+        style.configure("Md3.TCheckbutton", background=t["--panel"],
+                        foreground=t["--fg"], focuscolor=t["--panel"],
+                        indicatorbackground=t["--panel2"],
+                        indicatorforeground=t["--accent"],
+                        upperbordercolor=t["--line"],
+                        lowerbordercolor=t["--line"],
+                        font=(theme.FONT_UI, theme.TYPE["body"]))
+        style.map("Md3.TCheckbutton",
+                  background=[("active", t["--panel"])],
+                  indicatorbackground=[("selected", t["--accent"]),
+                                       ("active", t["--panel3"]),
+                                       ("!selected", t["--panel2"])],
+                  indicatorforeground=[("selected", t["--on-accent"])],
+                  upperbordercolor=[("selected", t["--accent"]),
+                                    ("!selected", t["--line"])],
+                  lowerbordercolor=[("selected", t["--accent"]),
+                                    ("!selected", t["--line"])],
+                  foreground=[("disabled", t["--dim-light"]),
+                              ("!disabled", t["--fg"])])
+        style.configure("Md3.Vertical.TScrollbar",
+                        background=t["--line"], troughcolor=t["--panel2"],
+                        bordercolor=t["--panel2"],
+                        lightcolor=t["--line"], darkcolor=t["--line"],
+                        arrowcolor=t["--dim"], gripcount=0,
+                        width=int(10 * s))
+        style.map("Md3.Vertical.TScrollbar",
+                  background=[("active", t["--line-hover"]),
+                              ("!active", t["--line"])],
+                  lightcolor=[("active", t["--line-hover"]),
+                              ("!active", t["--line"])],
+                  darkcolor=[("active", t["--line-hover"]),
+                             ("!active", t["--line"])])
+        style.configure("TSeparator", background=t["--line"])
+
+    def _paint_log(self):
+        t = self.t
+        self.log.configure(background=t["--panel2"], foreground=t["--fg"],
+                           insertbackground=t["--fg"],
+                           selectbackground=t["--accent-soft"],
+                           selectforeground=t["--fg"])
+        self.log.tag_configure("ERROR", foreground=t["--bad"])
+        self.log.tag_configure("WARN", foreground=t["--warn"])
+        self.log.tag_configure("INFO", foreground=t["--fg"])
+        self.log.tag_configure("hint", foreground=t["--dim"])
+
+    def _repaint(self):
+        """换主题后把已建好的控件重新上色。
+
+        ttk 的控件跟随 style 自动更新，tk 的不会——所以这里要**递归**走一遍：
+        只处理顶层 Frame 会留下内层旧底色（截图里那种黑条就是这么来的）。
+        每个控件建的时候用 `_tag_role()` 记下自己的角色，重涂时按角色取色。
+        """
+        t = self.t
+        self.root.configure(bg=t["--bg"])
+
+        def walk(widget):
+            role = getattr(widget, "_md3_role", None)
+            if role and not isinstance(widget, (FlatButton, ttk.Widget)):
+                color = t[role]
+                try:
+                    widget.configure(bg=color)
+                    if isinstance(widget, tk.Label) or isinstance(widget, tk.Text):
+                        widget.configure(fg=t[getattr(widget, "_md3_fg", "--fg")])
+                except tk.TclError:
+                    pass
+            for child in widget.winfo_children():
+                walk(child)
+
+        walk(self.root)
+        # 卡片那 1px 边框是 highlightbackground，不是 bg，得单独换色，
+        # 否则换主题后边框还留着上一套的灰。
+        for card in (getattr(self, "_card", None), getattr(self, "_log_card", None)):
+            if card is not None:
+                card.configure(highlightbackground=t["--line"],
+                               highlightcolor=t["--line"])
+        self.key_label.configure(bg=t["--panel"], fg=t["--dim"])
+        self._paint_log()
+        self.status_pill.set_colors(self._status_colors(self.status_kind), bg=t["--panel"])
+        self.btn_start.set_colors(self._primary_colors(), bg=t["--panel"])
+        self.btn_stop.set_colors(self._secondary_colors(), bg=t["--panel"])
+        self.btn_restart.set_colors(self._secondary_colors(), bg=t["--panel"])
+        self.btn_dashboard.set_colors(self._secondary_colors(), bg=t["--bg"])
+        self.btn_mode.set_colors(self._ghost_colors(), bg=t["--bg"])
+        self.btn_mode.set_text(self._mode_label())
+        for check in (getattr(self, "chk_lan", None), getattr(self, "chk_autostart", None),
+                      getattr(self, "chk_scroll", None)):
+            if check is not None:
+                check.set_colors(self._check_colors(), bg=t["--panel"])
+        # 日志卡片头上那两个胶囊按钮也建在同一层，走同一套 ghost 配色。
+        for widget in self._log_card.winfo_children():
+            for child in widget.winfo_children():
+                if isinstance(child, FlatButton):
+                    child.set_colors(self._ghost_colors(), bg=t["--panel"])
+        self._apply_style()
+        _apply_titlebar_soon(self.root, self.mode == "dark")
+
+    @staticmethod
+    def _tag_role(widget, role, fg="--fg"):
+        """给 tk 控件记下它在主题里的底色/字色角色，换主题时据此重涂。"""
+        widget._md3_role = role
+        widget._md3_fg = fg
+        return widget
+
+    def toggle_mode(self):
+        self.mode = "light" if self.mode == "dark" else "dark"
+        self.t = theme.tokens(self.mode)
+        launcher.save_config(self._current_port(), bool(self.lan.get()),
+                             theme=self.mode)
+        self._repaint()
+        self._hint("已切换到%s主题" % ("深色" if self.mode == "dark" else "浅色"))
 
     # ---- 日志 ----
     def _append(self, text, tag="INFO"):
@@ -451,15 +903,16 @@ class TrayApp(object):
     # ---- 状态 ----
     def _set_status(self, text, kind="idle"):
         self.status_text.set(text)
-        colors = {"running": "#2e7d32", "starting": "#b26a00",
-                  "stopped": "#666", "error": "#c62828", "idle": "#666"}
-        self.status_label.configure(fg=colors.get(kind, "#666"))
+        self.status_kind = kind
+        self.status_pill.set_text(text)
+        self.status_pill.set_colors(self._status_colors(kind),
+                                    bg=self.t["--panel"])
 
     def _set_busy(self, busy):
         self.busy = busy
         state = "disabled" if busy else "normal"
         for btn in (self.btn_start, self.btn_stop, self.btn_restart):
-            btn.configure(state=state)
+            btn.set_enabled(not busy)
         self.port_entry.configure(state=state)
 
     # ---- 命令（全部走后台线程，界面不假死）----
@@ -749,6 +1202,10 @@ def main(argv=None):
         except Exception:
             pass
         return 0
+
+    # 必须在建根窗口之前：迟了 Windows 已经把本进程当成不感知 DPI，
+    # 整个界面就是位图拉伸出来的，字是糊的。
+    enable_dpi_awareness()
 
     root = tk.Tk()
     app = TrayApp(root, start_hidden=start_hidden)
