@@ -2605,6 +2605,84 @@ _daily_usage = {"day": "", "totals": None, "credits": None, "models": None,
 _daily_usage_lock = threading.Lock()
 
 
+# 每 Key 累计积分额度：从 usage.jsonl 折叠出的 key id -> 终身累计 credit。
+# 与 _daily_usage 同一套 offset + tail 指纹增量口径；区别是这里覆盖**全时段**
+# （不是当天），且按 key 而非按账号聚合。账本仍是 usage.jsonl，不在请求热路径
+# 里写 settings.json。
+_key_credit_state = {"totals": None, "offset": 0, "key": None, "tail": None,
+                     "at": 0.0}
+_key_credit_lock = threading.Lock()
+
+
+def _scan_key_credits(offset, state):
+    """Fold all rows after `offset` into key -> cumulative credit.
+
+    Returns (state, new_offset). A trailing partial line is left for the next
+    scan, same as _scan_daily_usage.
+    """
+    with open(USAGE_LOG, encoding="utf-8") as fh:
+        fh.seek(offset)
+        while True:
+            pos = fh.tell()
+            line = fh.readline()
+            if not line:
+                break
+            if not line.endswith("\n"):
+                return state, pos
+            offset = fh.tell()
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except Exception:
+                continue
+            # 取消的请求没有真实消费，既不计 token 也不计积分，沿用日折叠同款口径。
+            if row_outcome(row) == "client_aborted":
+                continue
+            key_id = row.get("key") or ""
+            credit = row.get("credit") or 0
+            if key_id and credit:
+                state[key_id] = state.get(key_id, 0.0) + credit
+    return state, offset
+
+
+def key_credit_totals(ttl=None):
+    """key id -> lifetime credit spent, folded incrementally from the log.
+
+    None means the log could not be read at all; callers keep that distinct
+    from zero so a failed read never blocks a key by mistake.
+    """
+    ttl = _STATS_TTL if ttl is None else ttl
+    now = time.time()
+    with _key_credit_lock:
+        c = _key_credit_state
+        if c["totals"] is not None and (now - c["at"]) < ttl:
+            return dict(c["totals"])
+        state = dict(c["totals"] or {})
+        offset = int(c["offset"] or 0)
+        log_key = _usage_log_key(USAGE_LOG)
+        # Same three checks as daily_usage_stats: a rewrite, a truncate and a
+        # copytruncate rotation must all invalidate the cached prefix.
+        if offset and not (c.get("key") is not None
+                           and c.get("tail") is not None
+                           and _log_offset_holds(c["key"], log_key, offset)
+                           and _log_tail_signature(offset, USAGE_LOG) == c["tail"]):
+            state = {}
+            offset = 0
+        try:
+            state, offset = _scan_key_credits(offset, state)
+        except Exception as exc:
+            log("key credit scan failed: %s" % exc)
+            c.update({"totals": None, "offset": 0, "key": None, "tail": None,
+                      "at": time.time()})
+            return None
+        c.update({"totals": state, "offset": offset,
+                  "key": _usage_log_key(USAGE_LOG),
+                  "tail": _log_tail_signature(offset, USAGE_LOG),
+                  "at": time.time()})
+        return dict(state)
+
+
 def _daily_state_copy(source):
     """Copy the cached per-account counters into a fresh scan state.
 
@@ -9378,6 +9456,7 @@ def _build_key_rows(key_map, realm=None):
             "realm": declared_realm,
             "enabled": enabled,
             "source": source,
+            "credit_limit": 0.0,
             "window": _new_analytics_stat(),
             "all_time": _new_analytics_stat(),
             "window_models": {},
@@ -9396,6 +9475,7 @@ def _build_key_rows(key_map, realm=None):
             continue
         rows[k_id] = empty_row(k_id, entry.get("name") or k_id, declared,
                                entry.get("enabled", True) is not False, "panel")
+        rows[k_id]["credit_limit"] = float(entry.get("credit_limit") or 0)
     # The launcher key (--api-key / API_KEY) lives in no settings file, so it
     # is only ever visible as an id in the log. It is not an attribution
     # dimension: once the panel holds any key of its own the launcher key is
@@ -10981,6 +11061,8 @@ def runtime_settings_view():
             "realm": entry.get("realm") or "",
             "models": list(entry.get("models") or []),
             "accounts": list(entry.get("accounts") or []),
+            "concurrency_limit": entry.get("concurrency_limit") or 0,
+            "credit_limit": entry.get("credit_limit") or 0,
             "enabled": entry.get("enabled", True) is not False,
             "masked": (raw[:4] + "*" * 6 + raw[-4:]) if len(raw) > 8 else "*" * len(raw),
             "source": entry.get("source") or "panel",
@@ -14673,6 +14755,9 @@ def gateway_hint(status, message):
                 "increase the limit in panel settings (or WB_MAX_PAYLOAD_BYTES before startup)")
     if status == 503 and "concurrent chat limit" in lower:
         return "gateway is busy at its concurrency limit; retry shortly"
+    # 每 Key 累计额度是网关本地拒绝，没碰上游——不能套下面「账号积分耗尽」的提示。
+    if "累计额度已用尽" in text:
+        return "this key's cumulative credit limit is reached; raise its limit in panel settings"
     if ("11133" in lower or "model_param_invalid" in lower
             or "invalid request parameters" in lower):
         return ("request parameters were rejected by the model provider; "
@@ -19950,6 +20035,30 @@ class Handler(BaseHTTPRequestHandler):
             return ""
         return key_model_message(entry, model)
 
+    def _key_quota_error(self):
+        """累计额度闸门：达到上限的 Key 不再转发任何新请求。
+
+        无 key_entry（面板会话 / 无 key 部署）或未设置额度（<=0）时不干预，
+        老安装行为不变。累计消费从 usage.jsonl 折叠，账本读失败返回 None 时
+        放行——读失败绝不能把一个正常 Key 误封。
+        """
+        entry = self.key_entry
+        if not entry:
+            return ""
+        limit = float(entry.get("credit_limit") or 0)
+        if limit <= 0:
+            return ""
+        totals = key_credit_totals()
+        if totals is None:
+            return ""
+        spent = float(totals.get(entry.get("id") or "", 0.0) or 0.0)
+        if spent < limit:
+            return ""
+        name = entry.get("name") or "未命名"
+        return ("API Key「%s」的累计额度已用尽（已消费 %.2f / %.2f 积分）。"
+                "请在看板「设置」页提高该 Key 的累计积分额度，或改用其它 Key。"
+                % (name, spent, limit))
+
     def _key_allowed_accounts(self):
         """The account ids this request's key may use, or None when unrestricted."""
         return wb_settings.key_allowed_accounts(self.key_entry)
@@ -21219,6 +21328,9 @@ class Handler(BaseHTTPRequestHandler):
             self._key_id(), cost_hint, int(config.get("daily_credits_per_key") or 0))
         if not spend_ok:
             return self._media_error(wb_media.MediaError("NO_CREDIT", spend_why))
+        quota_blocked = self._key_quota_error()
+        if quota_blocked:
+            return self._media_error(wb_media.MediaError("NO_CREDIT", quota_blocked))
         excluded = set()
         tried = 0
         try:
@@ -21405,6 +21517,9 @@ class Handler(BaseHTTPRequestHandler):
             self._key_id(), cost_hint, int(config.get("daily_credits_per_key") or 0))
         if not spend_ok:
             return self._media_error(wb_media.MediaError("NO_CREDIT", spend_why))
+        quota_blocked = self._key_quota_error()
+        if quota_blocked:
+            return self._media_error(wb_media.MediaError("NO_CREDIT", quota_blocked))
         # **并发生视频的闸**：已经在跑的任务达到上限时，本次不提交上游、也不花钱，
         # 先在我们这边排队（status=queued，对外仍是 queued）。等有条跑完，
         # 任务表的调度泵会自动提交它。
@@ -21761,6 +21876,11 @@ class Handler(BaseHTTPRequestHandler):
                     concurrency_limit = item.get("concurrency_limit")
                 else:
                     concurrency_limit = stored.get("concurrency_limit")
+                # 累计额度同上：旧版面板不提交这个字段时沿用已存值，避免静默清零。
+                if "credit_limit" in item:
+                    credit_limit = item.get("credit_limit")
+                else:
+                    credit_limit = stored.get("credit_limit")
                 created_at = item.get("created_at") or (stored.get("created_at") if entry_id in existing else None) or time.strftime("%Y/%m/%d %H:%M")
                 cleaned.append({
                     "id": entry_id,
@@ -21770,6 +21890,7 @@ class Handler(BaseHTTPRequestHandler):
                     "models": models,
                     "accounts": accounts,
                     "concurrency_limit": concurrency_limit,
+                    "credit_limit": credit_limit,
                     "enabled": enabled,
                     "created_at": created_at,
                 })
@@ -24019,6 +24140,9 @@ class Handler(BaseHTTPRequestHandler):
             key_blocked = self._key_model_error(chat_req.get("model"))
             if key_blocked:
                 return self._error(400, key_blocked, "invalid_request_error")
+            quota_blocked = self._key_quota_error()
+            if quota_blocked:
+                return self._error(402, quota_blocked, "insufficient_quota")
             if req_realm == "codearts":
                 return self._handle_codearts_responses(
                     chat_req, session_key, model, want_stream, compaction,
@@ -24369,6 +24493,9 @@ class Handler(BaseHTTPRequestHandler):
             key_blocked = self._key_model_error(chat_req.get("model"))
             if key_blocked:
                 return self._anthropic_error(400, key_blocked, "invalid_request_error")
+            quota_blocked = self._key_quota_error()
+            if quota_blocked:
+                return self._anthropic_error(402, quota_blocked, "permission_error")
             if req_realm == "codearts":
                 return self._handle_codearts_messages(
                     chat_req, session_key, model, want_stream, fp, t_start)
@@ -24775,6 +24902,9 @@ class Handler(BaseHTTPRequestHandler):
             blocked = self._banned_model_error(payload.get("model")) or self._key_model_error(payload.get("model"))
             if blocked:
                 return self._error(400, blocked, "invalid_request_error")
+            quota_blocked = self._key_quota_error()
+            if quota_blocked:
+                return self._error(402, quota_blocked, "insufficient_quota")
             # CodeArts 不走 WorkBuddy 的 build_upstream_body / 账号池：请求体、
             # 超时、错误映射都由 wb_codearts 负责，回程复用下面的处理器。
             return self._handle_codearts_chat(payload, session_key, req_realm)
@@ -24803,6 +24933,9 @@ class Handler(BaseHTTPRequestHandler):
             key_blocked = self._key_model_error(payload.get("model"))
             if key_blocked:
                 return self._error(400, key_blocked, "invalid_request_error")
+            quota_blocked = self._key_quota_error()
+            if quota_blocked:
+                return self._error(402, quota_blocked, "insufficient_quota")
             upstream, account, effort = open_upstream_with_fallback(
                 payload, session_key=session_key, target_realm=req_realm,
                 allow_realm_fallback=not explicit_realm,

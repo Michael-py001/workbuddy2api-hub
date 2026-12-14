@@ -199,7 +199,7 @@ python tests/run_all.py            # 全部套件
 python tests/run_all.py realm      # 只跑名字里含 realm 的
 ```
 
-- 263 个套件：198 个 Python + 65 个 JS；JS 需要 PATH 上有 `node`，缺失时会跳过并提示。
+- 264 个套件：199 个 Python + 65 个 JS；JS 需要 PATH 上有 `node`，缺失时会跳过并提示。
 - `tests/_mobile_check.py` 是独立的 Playwright 手机/桌面布局检查器（需自行安装 Playwright），按需手动运行，不在上面的套件集里。
 - CI（`.github/workflows/tests.yml`）跑同一条命令：Ubuntu 上 python 3.9 与 3.12（3.9 是本项目声称的最低版本），Windows 上 python 3.12；推送 `v*` tag 时额外断言 **tag == 源码版本**（`-ci` 演练 tag 豁免）。
 
@@ -209,6 +209,8 @@ python tests/run_all.py realm      # 只跑名字里含 realm 的
 
 ### Unreleased
 
+- **每 Key 累计积分额度**：看板「设置 → API Key」的每个 Key 新增「累计积分额度」字段（`credit_limit`，0 = 不限）。该 Key 在 `usage.jsonl` 上的终身累计积分消费达到上限后，新请求以 `402 insufficient_quota` 拒绝（免费模型不计积分、不占额度），其它 Key 不受影响；累计消费复用增量折叠缓存，账本读失败时放行而非误封。老 Key 无此字段默认为不限。
+- **局域网共享**：用 `start-wb-proxy-lan.bat` / `./start-wb-proxy-lan.sh` 启动即监听 `0.0.0.0` 并强制生成高强度 API Key，其他设备用 `http://<局域网IP>:8788/v1` 访问（配好 API Key 与防火墙放行）。
 - 移除已废弃的 `WB_DEEPSEEK_FLASH_FORCE_SG` 文档行与两个恒返回 `False` 的存根函数（#776）。
 - **CodeArts 模型倍率**：`/v1/models?realm=codearts` 的条目新增 `credits`（如 `x0.7`，与 WorkBuddy 目录同一写法），取自上游模型目录的标准档；错峰优惠档不计入，上游没有倍率的模型不带此字段。
 - **改善 Claude Code 兼容性**（#733）：`sanitize` 现在把

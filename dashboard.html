@@ -2064,6 +2064,7 @@ if(!window.__NEXT_UI__ && defaultConsoleLayout) {
     '7天内到期': 'expiring within 7 days',
     'API Key 不能为空': 'API Key cannot be empty',
     'API Key 内容': 'API Key value',
+    '累计积分额度': 'Cumulative credit limit',
     'API 等价花费': 'API-equivalent cost',
     'API 等价': 'API-equivalent',
     'CNY（策略记录的汇率，': 'CNY (rate recorded with the policy,',
@@ -14709,6 +14710,7 @@ async function loadSettings(showToast){
       models: Array.isArray(k.models) ? k.models.slice() : [],
       accounts: Array.isArray(k.accounts) ? k.accounts.slice() : [],
       concurrency_limit: parseInt(k.concurrency_limit || 0, 10) || 0,
+      credit_limit: parseFloat(k.credit_limit || 0) || 0,
       enabled: k.enabled !== false,
       created_at: k.created_at || '',
       _editing: false,
@@ -16550,6 +16552,11 @@ function renderKeyRows(){
         +     '<input type="number" min="0" max="1000" id="editKeyConc_' + i + '" value="' + (row.concurrency_limit || '') + '" placeholder="0 代表不限制" '
         +       'style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:inherit;color:var(--fg)">'
         +   '</div>'
+        +   '<div>'
+        +     '<div style="font-size:12px;color:var(--dim);margin-bottom:4px;font-weight:500">累计积分额度 <span style="color:var(--dim-light)">(选填，0 = 不限)</span></div>'
+        +     '<input type="number" min="0" step="0.01" id="editKeyCreditLimit_' + i + '" value="' + (row.credit_limit || '') + '" placeholder="0 代表不限制" '
+        +       'style="width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:inherit;color:var(--fg)">'
+        +   '</div>'
         +   '<div style="grid-column:1 / -1">'
         +     '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px">'
         +       '<div style="font-size:12px;color:var(--dim);font-weight:500">模型准入 <span id="editKeyModelsSummary_' + i + '" style="color:var(--dim-light)"></span></div>'
@@ -16608,6 +16615,9 @@ function renderKeyRows(){
     const concBadge = (row.concurrency_limit && row.concurrency_limit > 0)
       ? '<span class="badge s mini" style="font-size:11px">并发上限 ' + row.concurrency_limit + '</span>'
       : '';
+    const creditLimitBadge = (row.credit_limit && row.credit_limit > 0)
+      ? '<span class="badge s mini" style="font-size:11px">额度 ' + row.credit_limit + ' 积分</span>'
+      : '';
     const modelBadge = (Array.isArray(row.models) && row.models.length)
       ? '<span class="badge s" style="font-size:11px">限 ' + esc(modelPatternsText(row.models)) + '</span>'
       : '';
@@ -16628,6 +16638,7 @@ function renderKeyRows(){
       +       modelBadge
         +       accountBadge
         +       concBadge
+        +       creditLimitBadge
       +     '</div>'
       +     '<div style="font-size:12px;color:var(--dim);display:flex;align-items:center;gap:16px;flex-wrap:wrap">'
       +       '<span>Key: <span class="mono" style="color:var(--fg);font-weight:500">' + esc(displayKey) + '</span></span>'
@@ -16831,6 +16842,7 @@ async function saveSingleKey(index, btn){
   const realmSelect = document.getElementById('editKeyRealm_' + index);
   const keyInput = document.getElementById('editKeyValue_' + index);
     const concInput = document.getElementById('editKeyConc_' + index);
+    const creditLimitInput = document.getElementById('editKeyCreditLimit_' + index);
 
   const name = nameInput ? nameInput.value.trim() : (row.name || '');
   const realm = realmSelect ? realmSelect.value : (row.realm || '');
@@ -16846,6 +16858,7 @@ async function saveSingleKey(index, btn){
   row.models = Array.isArray(row.models) ? row.models.slice() : [];
   row.accounts = Array.isArray(row.accounts) ? row.accounts.slice() : [];
     row.concurrency_limit = Math.max(0, parseInt((concInput ? concInput.value : row.concurrency_limit) || 0, 10) || 0);
+    row.credit_limit = Math.max(0, parseFloat((creditLimitInput ? creditLimitInput.value : row.credit_limit) || 0) || 0);
   if(keyVal) row.key = keyVal;
   row._editing = false;
 
@@ -16905,6 +16918,7 @@ function addApiKeyRow(){
     realm: '',
     models: [],
       concurrency_limit: 0,
+      credit_limit: 0,
     enabled: true,
     masked: '',
     _editing: true
@@ -17012,6 +17026,7 @@ async function saveApiKeys(btn){
       models: row.models || [],
       accounts: row.accounts || [],
         concurrency_limit: parseInt(row.concurrency_limit || 0, 10) || 0,
+        credit_limit: parseFloat(row.credit_limit || 0) || 0,
       enabled: row.enabled !== false,
       // Blank means "keep the stored key", which the server honours per row.
       key: (row.key || '').trim(),
@@ -19209,8 +19224,12 @@ function renderKeyTable(data){
       + '</td>';
     const cacheCell = '<td data-label="缓存命中">'
       + (st.cache_hit_pct != null ? st.cache_hit_pct.toFixed(1) : '0.0') + '%</td>';
+    const limit = Number(k.credit_limit || 0);
+    const allCredit = (k.all_time && k.all_time.credit != null) ? Number(k.all_time.credit) : 0;
     const creditCell = '<td data-label="消耗积分"><b style="color:var(--accent2)">'
-      + (st.credit != null ? Number(st.credit).toFixed(2) : '0.00') + '</b></td>';
+      + (st.credit != null ? Number(st.credit).toFixed(2) : '0.00') + '</b>'
+      + (limit > 0 ? '<div style="font-size:11px;color:var(--dim)">累计 ' + allCredit.toFixed(2)
+          + ' / 额度 ' + limit.toFixed(2) + '</div>' : '') + '</td>';
     const modelCell = '<td style="text-align:left;max-width:440px" data-label="调用的模型分布">'
       + keyModelPills(k) + '</td>';
 
