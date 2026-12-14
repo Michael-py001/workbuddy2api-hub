@@ -197,7 +197,7 @@ def start_server():
         proc = subprocess.Popen(
             [
                 sys.executable,
-                "wb_proxy.py",
+                os.path.join("wb", "wb_proxy.py"),
                 "--host",
                 host,
                 "--port",

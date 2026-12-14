@@ -34,7 +34,7 @@ while [ -L "$SOURCE" ]; do
   esac
 done
 HERE="$(cd -P "$(dirname "$SOURCE")" && pwd)"
-SCRIPT="$HERE/wb_proxy.py"
+SCRIPT="$HERE/wb/wb_proxy.py"
 
 case "$PORT" in
   ''|*[!0-9]*)
@@ -45,7 +45,7 @@ case "$PORT" in
 esac
 
 if [ ! -f "$SCRIPT" ]; then
-  echo "[ERROR] wb_proxy.py not found next to this script."
+  echo "[ERROR] wb/wb_proxy.py not found next to this script."
   echo "        expected: $SCRIPT"
   exit 1
 fi

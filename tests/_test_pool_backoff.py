@@ -21,6 +21,8 @@ import urllib.error
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wb"))
 _TMP = tempfile.mkdtemp(prefix="wb-pool-backoff-")
 os.environ["ACCOUNTS_DIR"] = os.path.join(_TMP, "accounts")
 os.makedirs(os.environ["ACCOUNTS_DIR"], exist_ok=True)

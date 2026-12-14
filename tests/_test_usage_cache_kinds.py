@@ -33,6 +33,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(ROOT, "wb"))
 
 # 与 _test_usage_aggregate_cache.py 同一把冻结时钟：结果里有 time.time() 派生
 # 的字段，不冻结就不可比。

@@ -26,6 +26,8 @@ import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wb"))
 
 from _lifecycle import free_port, spawn_managed, stop_managed
 
@@ -90,7 +92,7 @@ class _Instance(object):
 
     def start(self):
         self.proc = spawn_managed(
-            [sys.executable, "wb_proxy.py", "--port", str(self.port),
+            [sys.executable, os.path.join("wb", "wb_proxy.py"), "--port", str(self.port),
              "--api-key", API_KEY],
             cwd=ROOT, env=self.env,
             stdout=subprocess_devnull(), stderr=subprocess_devnull())

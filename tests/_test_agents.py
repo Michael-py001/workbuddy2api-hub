@@ -16,6 +16,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wb"))
 
 import wb_agents as A
 
@@ -836,7 +838,7 @@ check("the remote answer carries no client list and no model list",
 
 proxy_src = open(os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "wb_proxy.py"), encoding="utf-8").read()
+    "wb", "wb_proxy.py"), encoding="utf-8").read()
 check("wb_proxy no longer imports wb_agents at module level",
       not re.search(r"(?m)^import wb_agents\s*$", proxy_src))
 check("wb_agents is imported lazily inside agents_module()",

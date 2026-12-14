@@ -42,6 +42,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(ROOT, "wb"))
 
 # 与 _test_usage_day_buckets.py / _test_usage_hour_buckets.py 同一把冻结时钟：
 # 窗口边界（本地午夜/整点）与快照的 started/since 都从 time.time() 派生，

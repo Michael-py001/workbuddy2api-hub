@@ -40,6 +40,9 @@ PY = os.path.join(ROOT, "python", "python.exe")
 if not os.path.exists(PY):
     PY = sys.executable
 sys.path.insert(0, HERE)
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "wb"))
 
 import _lifecycle as life            # noqa: E402  (spare port + managed process)
 
@@ -100,7 +103,7 @@ write_rows([row(now - 600 - 30 * i, total_tokens=100 + i, account="a%d" % (i % 2
             for i in range(12)])
 
 proc = life.spawn_managed(
-    [PY, os.path.join(ROOT, "wb_proxy.py"), "--port", str(port), "--host", "127.0.0.1",
+    [PY, os.path.join(ROOT, "wb", "wb_proxy.py"), "--port", str(port), "--host", "127.0.0.1",
      "--accounts-dir", store],
     cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
     env=dict(os.environ, WB_PROXY_USAGE_DIR=usage_dir, WB_STATS_TTL=str(TTL)))

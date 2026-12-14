@@ -13,6 +13,8 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(ROOT, "wb"))
 
 import wb_update_request
 
@@ -24,8 +26,10 @@ _SPEC.loader.exec_module(wb_systemd_updater)
 
 
 REQUIRED_PACKAGE_FILES = sorted(wb_systemd_updater.BOOTSTRAP_FILES)
+# 网关模块在包根的 wb/ 下（schema 2），dashboard.html 仍在包根。
 REQUIRED_PACKAGE_FILES.extend((
-    "dashboard.html", "wb_proxy.py", "wb_updates.py", "wb_update_request.py",
+    "dashboard.html", "wb/wb_proxy.py", "wb/wb_updates.py",
+    "wb/wb_update_request.py",
 ))
 REQUIRED_PACKAGE_FILES = sorted(set(REQUIRED_PACKAGE_FILES))
 
@@ -102,7 +106,7 @@ class PackageManifestTests(unittest.TestCase):
             extracted = wb_systemd_updater._extract_package(
                 archive_path, "1.7.13", "v1.7.13", stage)
             self.assertEqual(set(extracted), set(REQUIRED_PACKAGE_FILES))
-            self.assertTrue(os.path.isfile(extracted["wb_proxy.py"][0]))
+            self.assertTrue(os.path.isfile(extracted["wb/wb_proxy.py"][0]))
 
     def test_manifest_must_protect_accounts_and_usage(self):
         with tempfile.TemporaryDirectory(prefix="wb-update-protected-") as directory:

@@ -21,6 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROBE = r"""
 import json, sys
 sys.path.insert(0, %r)
+sys.path.insert(0, __import__("os").path.join(%r, "wb"))
 import wb_identity, wb_accounts, wb_tasks
 print(json.dumps({
     "desktop": list(wb_identity.endpoint_for("cn", "workbuddy")),
@@ -32,7 +33,7 @@ print(json.dumps({
     "tasks": wb_tasks.CHAT_BASE,
     "ignored": wb_identity.CN_CHAT_BASE_IGNORED,
 }))
-""" % ROOT
+""" % (ROOT, ROOT)
 
 
 def probe(value):

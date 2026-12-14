@@ -240,14 +240,16 @@ class ManifestTests(unittest.TestCase):
         # The regression this list exists for: a new wb_*.py that nobody
         # remembered to add would otherwise be missing from the release, and
         # the launcher would fail with ModuleNotFoundError on a user's machine.
-        on_disk = sorted(os.path.basename(p) for p in glob.glob(os.path.join(ROOT, "wb_*.py")))
-        self.assertTrue(on_disk, "仓库里没有 wb_*.py？")
+        # The modules live in wb/, so the manifest entries carry that prefix.
+        on_disk = sorted("wb/" + os.path.basename(p)
+                         for p in glob.glob(os.path.join(ROOT, "wb", "wb_*.py")))
+        self.assertTrue(on_disk, "仓库里没有 wb/*.py？")
         listed = set(tools.read_manifest())
         self.assertEqual([n for n in on_disk if n not in listed], [])
 
     def test_launchers_and_dashboard_are_listed(self):
         listed = tools.read_manifest()
-        for name in ("dashboard.html", "console_tail.py", "wb_proxy.py", "README.md", "LICENSE",
+        for name in ("dashboard.html", "console_tail.py", "wb/wb_proxy.py", "README.md", "LICENSE",
                      "start-wb-proxy.bat", "start-wb-proxy.sh",
                      "start-wb-proxy.command", "start-wb-proxy-lan.sh"):
             self.assertIn(name, listed)
@@ -326,7 +328,7 @@ class RuntimeTrimTests(unittest.TestCase):
         # Every stdlib module the gateway imports has to be in the contract
         # list, or the trim could drop the thing it depends on.
         imported = set()
-        for path in glob.glob(os.path.join(ROOT, "wb_*.py")):
+        for path in glob.glob(os.path.join(ROOT, "wb", "wb_*.py")):
             with open(path, encoding="utf-8") as fh:
                 tree = ast.parse(fh.read())
             for node in ast.walk(tree):
@@ -334,7 +336,7 @@ class RuntimeTrimTests(unittest.TestCase):
                     imported.update(a.name.split(".")[0] for a in node.names)
                 elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                     imported.add(node.module.split(".")[0])
-        local = {os.path.basename(p)[:-3] for p in glob.glob(os.path.join(ROOT, "wb_*.py"))}
+        local = {os.path.basename(p)[:-3] for p in glob.glob(os.path.join(ROOT, "wb", "wb_*.py"))}
         # sys / time and friends are compiled into python312.dll, so the trim
         # cannot remove them and they have no Lib/ file to check.
         # Windows built-in C modules (msvcrt / nt / winreg) are compiled into
@@ -462,7 +464,7 @@ class PortableZipTests(unittest.TestCase):
             # #573: an image / rootfs deployment only owns the app layer; the
             # launchers and the bundled pricing snapshot are portable-only.
             app = manifest["profiles"]["app"]
-            self.assertIn("wb_proxy.py", app)
+            self.assertIn("wb/wb_proxy.py", app)
             self.assertIn("dashboard.html", app)
             self.assertNotIn("pricing/pricing.json", app)
             self.assertNotIn("start-wb-proxy.bat", app)

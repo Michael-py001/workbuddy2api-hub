@@ -14,6 +14,8 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(ROOT, "wb"))
 from _isolated_dirs import isolated_data_dirs  # noqa: E402  (its own data root)
 # Its own directories, removed when this process exits. This suite used to share
 # tests/_acc_test and tests/_use_test with _test_daily_chat.py and

@@ -1,33 +1,24 @@
 # WorkBuddy2API-Hub — 国际版、国内版多账号网关中枢
 
-> [!IMPORTANT]
-> **项目进入低频维护（2026-10-23） / Low-frequency maintenance**
->
-> 大幅降低更新频率与 Issue / PR 处理速度。请先阅读风险说明，再决定是否继续使用。
->
-> Updates and responses to issues / pull requests will be significantly reduced. Read the risk notice below before continuing.
-
 > [!WARNING]
 > **WorkBuddy 上游正在收紧对非官方客户端的识别与拦截。**
 >
 > - **封禁**：2026-10-23 下午起，非官方客户端的识别与拦截明显收紧。
-> - **维护者**：近期工作压力增大，无法保证及时更新与响应。
 > - **可用性**：上游可能随时进一步收紧，导致本项目不可用。
 > - **账号风险**：使用非官方客户端造成的风控、限流或封禁，由使用者自行承担。
 >
-> **Upstream enforcement** tightened detection and blocking of unofficial clients from the afternoon of 2026-10-23. The maintainer is under increased workload and cannot guarantee timely updates or replies. The upstream may tighten further at any time; rate limits, account restrictions or bans caused by using an unofficial client are the user's responsibility.
+> **Upstream enforcement** tightened detection and blocking of unofficial clients from the afternoon of 2026-10-23. The upstream may tighten further at any time; rate limits, account restrictions or bans caused by using an unofficial client are the user's responsibility.
 
 本项目仅用于协议学习、研究与个人自用。请优先使用官方客户端，不要使用主账号，不要共享账号，也不要用于商业转售。
 
 This project is for protocol research and personal use only. Prefer the official client, do not use your primary account, and do not resell or share access.
 
 <p align="center">
-  <a href="https://github.com/ardeyouxipianyi/workbuddy2api-hub/releases"><img src="https://img.shields.io/badge/Release-v1.10.9-2496ED?style=flat-square" alt="Version 1.10.9"></a>
+  <a href="https://github.com/Michael-py001/workbuddy2api-hub/releases"><img src="https://img.shields.io/badge/Release-v1.10.9-2496ED?style=flat-square" alt="Version 1.10.9"></a>
   <img src="https://img.shields.io/badge/Python-3.9+-blue.svg?style=flat-square" alt="Python">
   <img src="https://img.shields.io/badge/API-OpenAI_Compatible-412991?style=flat-square" alt="OpenAI API">
   <img src="https://img.shields.io/badge/Dual_Realm-Intl_&_CN-0DBD8B?style=flat-square" alt="Dual Realm">
   <img src="https://img.shields.io/badge/License-MIT-green.svg?style=flat-square" alt="License">
-  <img src="https://img.shields.io/badge/Maintenance-Low--frequency-c96f3d?style=flat-square" alt="Low-frequency maintenance">
 </p>
 
 ## 核心特性
@@ -44,28 +35,12 @@ This project is for protocol research and personal use only. Prefer the official
 
 ---
 
-## 💖 赞助商
-
-> 想出现在这里？联系 [ardeyouxipianyi@gmail.com](mailto:ardeyouxipianyi@gmail.com)
-
-<table>
-<tr>
-<td width="180" align="center" valign="middle">
-  <a href="https://agentrouter.org/register?aff=unrV"><img src="https://raw.githubusercontent.com/88lin/picx-images-hosting/master/90C5FAD072EA247822CB88BB32512A41.webp" alt="Agent Router" width="150"></a>
-</td>
-<td valign="middle"><b><a href="https://agentrouter.org/register?aff=unrV">Agent Router</a></b>&nbsp;是免费公益大模型 API 平台，支持 Claude-opus-5.5、GPT-6 Astra、GPT-6.1 Sol、deepseek-v4-flash 等主流模型，国内直连。注册送 ＄175（每日签到得 ＄25，被邀得 ＄50），支持 GitHub / LinuxDo 登录。</td>
-</tr>
-</table>
-
-
----
-
 ## 一、快速启动
 
 ### 1. 本机运行
 
 - **Windows**：双击 `start-wb-proxy.bat`（静默后台运行 + 独立日志窗口）；如需前台控制台窗口，双击 `start-wb-proxy-visible.bat`。
-- **Windows 托盘面板**：便携包解压后 `wb-proxy/` 里就有 `WorkBuddyTray.exe`，双击 `start-wb-tray.bat` 即开——启动 / 停止 / 重启、实时日志、开机自启一应俱全；关掉窗口只是收进系统托盘，网关继续跑。exe 是薄壳，靠同目录的 `wb_proxy.py` 与 `python/` 运行时工作。源码树里先 `python release/tray/build.py` 打一个，再用同一个 bat（它会找 `dist\`）。**exe 不随自更新刷新**：它记在 manifest 的 `bundled` 键而非受管清单里，因为覆盖一个正在运行的 exe 会让整次更新回滚；换版本时重新下 release 里的 exe。
+- **Windows 托盘面板**：便携包解压后 `wb-proxy/` 里就有 `WorkBuddyTray.exe`，双击 `start-wb-tray.bat` 即开——启动 / 停止 / 重启、实时日志、开机自启一应俱全；关掉窗口只是收进系统托盘，网关继续跑。exe 是薄壳，靠旁边的 `wb/wb_proxy.py` 与 `python/` 运行时工作。源码树里先 `python release/tray/build.py` 打一个，再用同一个 bat（它会找 `dist\`）。**exe 不随自更新刷新**：它记在 manifest 的 `bundled` 键而非受管清单里，因为覆盖一个正在运行的 exe 会让整次更新回滚；换版本时重新下 release 里的 exe。
 - **macOS / Linux**：双击 `start-wb-proxy.command` 或在终端执行 `./start-wb-proxy.sh [端口]`（默认 8788，需要 Python 3.9+）。
 - **局域网共享模式**：运行 `start-wb-proxy-lan.bat`（Windows）或 `./start-wb-proxy-lan.sh`（macOS/Linux），首次启动将自动生成高强度 API Key 并在控制台打印。
 - **停止 / 退出**：双击 `stop-wb-proxy.bat`（Windows）或执行 `./stop-wb-proxy.sh`（macOS/Linux，也可双击 `stop-wb-proxy.command`），会停止所有代理进程并关闭日志查看器窗口。
@@ -81,10 +56,10 @@ This project is for protocol research and personal use only. Prefer the official
 
 ```bash
 # 官方源（直连 GitHub 环境）：
-curl -fsSL https://raw.githubusercontent.com/ardeyouxipianyi/workbuddy2api-hub/main/quick-deploy.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Michael-py001/workbuddy2api-hub/main/quick-deploy.sh | bash
 
 # 国内网络 / NAS 加速：
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/ardeyouxipianyi/workbuddy2api-hub/main/quick-deploy.sh | sudo bash
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/Michael-py001/workbuddy2api-hub/main/quick-deploy.sh | sudo bash
 ```
 
 > 公网部署或配合反向代理：在管道前指定 `WB_DEPLOY_MODE=public bash`，并搭配 Nginx / Caddy / Cloudflare Tunnel 配置 TLS。
@@ -94,7 +69,7 @@ curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/ardeyouxipiany
 ```yaml
 services:
   wb-proxy:
-    image: ghcr.io/ardeyouxipianyi/workbuddy2api-hub:latest
+    image: ghcr.io/michael-py001/workbuddy2api-hub:latest
     container_name: wb-proxy
     restart: unless-stopped
     ports:
@@ -116,6 +91,26 @@ services:
 1. 打开看板 →「设置 → CodeArts 接入」，勾选「启用 CodeArts 出口」并保存；
 2. 切换至看板顶部「CodeArts」视图，点击「+ 添加账号 (OAuth)」完成华为云授权；
 3. 在「设置 → API Key」中新建 Key 并绑定出口为 `CodeArts`（或全局通用）即可调用。
+
+### 4. 源码目录结构
+
+从源码运行或改代码时，布局是这样（便携包解压后是同一个形状，只是多了 `python/` 运行时与 `WorkBuddyTray.exe`）：
+
+```
+wb/                   网关本体：wb_proxy.py 与全部 wb_*.py 模块
+dashboard.html        Web 看板（单文件）
+console_tail.py       日志查看窗口
+pricing/              随包价格快照（pricing.json）
+accounts/ usage/      账号凭据与用量流水（运行时生成，不进版本库）
+catalog/ media/       模型目录存档与媒体产物（运行时生成）
+start-*.bat/.sh/.command、stop-*、restart-*、allow-firewall-*   启动脚本
+release/tray/         托盘面板源码与构建脚本
+release/             便携包打包、运行时裁剪与发布工具
+wrt/                  OpenWrt 打包配方
+tests/               测试套件（python tests/run_all.py）
+```
+
+`wb/` 里**没有 `__init__.py`**：这些模块之间是平铺导入（`import wb_settings`），靠 `sys.path` 而不是包导入。所以新增模块直接放进 `wb/`，并登记到 `release/portable.txt`（有测试钉住，漏登记会红）。数据目录、`dashboard.html` 与启动脚本都在包根，模块里要用包根时从 `__file__` 上溯一层。
 
 ---
 
@@ -211,6 +206,8 @@ python tests/run_all.py realm      # 只跑名字里含 realm 的
 
 ### Unreleased
 
+- **仓库结构整理**：网关本体（`wb_proxy.py` 与全部 `wb_*.py`，共 36 个）从仓库根收进 `wb/` 子目录，根目录只剩启动脚本、文档与部署配置。`wb/` 里没有 `__init__.py` —— 模块之间仍是平铺导入（`import wb_settings`），靠 `sys.path` 而不是包导入，所以 import 语句一行没动。数据目录（`accounts/` `usage/` `catalog/` `media/` `pricing/`）、`dashboard.html` 与启动脚本仍在包根，模块里要用包根时从 `__file__` 上溯一层。同步改动：启动脚本、托盘、`Dockerfile`、OpenWrt 两个打包脚本与包 Makefile、`release/portable.txt`、发布工作流的冒烟断言，以及测试的导入引导。
+- **便携包清单升到 schema 2，老包升级会清掉旧文件**：更新器原本只覆盖清单里的文件、从不删除已经离开清单的，模块下沉后老安装的根目录会永久留下 36 个死文件。现在应用新包时会把「旧清单列出、新清单不再列出」的文件先备份再删除，回滚时原样放回；只在新清单 `schema >= 2` 时执行，老包走原路径、不会误删。**已知局限**：第一次从老包升级时执行的是磁盘上已有的旧 helper，它不认识这一步，所以那一次仍会留下残留；第二次更新由新 helper 清掉。OpenWrt 包在 `postinst` 里直接清理旧路径。
 - **桌面托盘面板 `WorkBuddyTray.exe`**：单文件图形面板（`release/tray/`，`python release/tray/build.py` 构建），一个窗口管启动 / 停止 / 重启、实时日志、打开看板与开机自启（Material 3 外观，明暗可切换并记住选择）；关闭窗口收进系统托盘，网关继续运行，托盘菜单可唤回、重启、退出。exe 是薄壳：GUI（含 tkinter）冻在 exe 里，网关仍由旁边的 `python/` 或系统 `pythonw` 跑，所以便携包的运行时裁剪规则不变。**exe 随便携包一起分发**（约 +13.5 MB，PyInstaller 的 CArchive 已压缩过，外层 zip 再压只省 1.9%），解压后 `wb-proxy/` 里就有，双击 `start-wb-tray.bat` 即用。它记在 `release-manifest.json` 的 `bundled` 键而**不进** `files`：更新器原地覆盖 `files`，而 Windows 上覆盖运行中的 exe 会失败并让整次更新回滚——托盘本来就该常驻，这个组合必须避开。代价是 exe 不随自更新刷新，换版本要重新下。面板不保存也不询问面板口令——每次启动生成一次性随机 token 经环境变量 `WB_TRAY_TOKEN` 交给网关，网关启动时把它注册成面板会话（`wb_settings.PanelSessions.adopt`），因此 `/logs`、`/shutdown` 可用；别处启动的实例显示为「外部启动」，停止时按 `--port` 精确匹配进程，不会误杀其它端口的网关。
 - **每 Key 累计积分额度**：看板「设置 → API Key」的每个 Key 新增「累计积分额度」字段（`credit_limit`，0 = 不限）。该 Key 在 `usage.jsonl` 上的终身累计积分消费达到上限后，新请求以 `402 insufficient_quota` 拒绝（免费模型不计积分、不占额度），其它 Key 不受影响；累计消费复用增量折叠缓存，账本读失败时放行而非误封。老 Key 无此字段默认为不限。
 - **局域网共享**：用 `start-wb-proxy-lan.bat` / `./start-wb-proxy-lan.sh` 启动即监听 `0.0.0.0` 并强制生成高强度 API Key，其他设备用 `http://<局域网IP>:8788/v1` 访问（配好 API Key 与防火墙放行）。

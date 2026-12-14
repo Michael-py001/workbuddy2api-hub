@@ -22,6 +22,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(ROOT, "wb"))
 
 import wb_usage_io
 

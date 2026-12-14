@@ -11,6 +11,8 @@ import urllib.error, os, sys, unittest, time
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wb"))
 from _isolated_dirs import isolated_data_dirs  # noqa: E402  (its own data root)
 # Its own directories, removed when this process exits. This suite used to share
 # tests/_acc_test and tests/_use_test with _test_sanitize_fingerprint.py and

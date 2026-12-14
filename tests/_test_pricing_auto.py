@@ -30,6 +30,8 @@ import unittest
 import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wb"))
 _TMP = tempfile.mkdtemp(prefix="wb-price-auto-")
 os.environ["ACCOUNTS_DIR"] = os.path.join(_TMP, "accounts")
 os.environ["WB_PROXY_USAGE_DIR"] = _TMP
@@ -248,8 +250,9 @@ class UnionInputTests(PricingTestCase):
 # directory wb_pricing itself was imported from, so a mutated copy beside this
 # test is the one the probe loads.
 _TWIN_IMPORT_PROBE = '''\
-import sys
+import os, sys
 sys.path.insert(0, __ROOT__)
+sys.path.insert(0, os.path.join(__ROOT__, "wb"))
 
 
 class FakeGateway(object):
@@ -804,7 +807,7 @@ class RouteRegistrationTests(PricingTestCase):
 
     def test_do_post_routes_the_pricing_writes(self):
         path = os.path.join(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__))), "wb_proxy.py")
+            os.path.abspath(__file__))), "wb", "wb_proxy.py")
         with open(path, encoding="utf-8") as fh:
             source = fh.read()
         body = source.split("def do_POST(self):", 1)[1]

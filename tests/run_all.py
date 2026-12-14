@@ -228,7 +228,11 @@ def main(argv):
     pattern = args.pattern
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(
-        [ROOT] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+        # ROOT/wb holds the gateway modules (no __init__.py - they are imported
+        # off sys.path, not as a package); ROOT stays because the suites and
+        # the release/ tools import from there.
+        [ROOT, os.path.join(ROOT, "wb")]
+        + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
     # A suite may print non-ASCII (Chinese labels are common here). The child
     # writes straight into a utf-8 log file, so its own stdout encoding has to
     # be utf-8 too - on the CI Windows runner the locale is cp1252 and a

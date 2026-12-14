@@ -76,7 +76,9 @@ def default_out_dir():
     override = os.environ.get("WB_MEDIA_DIR", "").strip()
     if override:
         return os.path.abspath(override)
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "media")
+    # 本模块在包根的 wb/ 下，media/ 与包根同级。
+    return os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "media")
 
 
 def _safe_token(value):

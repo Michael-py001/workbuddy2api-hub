@@ -41,7 +41,8 @@
 | 隐私 | 不夹带密钥、token、个人信息、本机绝对路径 |
 | 行为变更 | 会改变默认行为的改动给开关、**默认关**；老安装行为不变 |
 | 版本号 | 涉及版本号时，`server_version` 与打包脚本、tag 三处一致（release 门禁会核对 tag == 源码版本） |
-| 变更记录 | 用户可见的改动记到 README「六、版本更新记录」的 `### Unreleased` 段（发版时由维护者整理进 `docs/CHANGELOG.md`） |
+| 模块位置 | 网关模块全部在 `wb/`（无 `__init__.py`，靠 `sys.path` 平铺导入）。新增 `wb_*.py` 放那里，并登记进 `release/portable.txt`（`tests/_test_release_assets.py` 会钉住，漏登记直接红） |
+| 变更记录 | 用户可见的改动记到 README「七、版本更新记录」的 `### Unreleased` 段（发版时由维护者整理进 `docs/CHANGELOG.md`） |
 
 ## 2. PR 标题与正文
 

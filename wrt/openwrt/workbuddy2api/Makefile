@@ -24,7 +24,7 @@ PKG_VERSION:=1.10.9
 PKG_RELEASE:=1
 
 PKG_LICENSE:=MIT
-PKG_MAINTAINER:=ardeyouxipianyi
+PKG_MAINTAINER:=Michael-py001
 
 PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
 
@@ -41,7 +41,7 @@ define Package/workbuddy2api
   SECTION:=net
   CATEGORY:=Network
   TITLE:=WorkBuddy multi-account gateway with OpenAI-compatible API
-  URL:=https://github.com/ardeyouxipianyi/workbuddy2api-hub
+  URL:=https://github.com/Michael-py001/workbuddy2api-hub
   DEPENDS:=+python3-light +python3-urllib +python3-uuid +python3-openssl +python3-sqlite3 +python3-codecs
   PKGARCH:=all
 endef
@@ -80,7 +80,8 @@ endef
 
 define Package/workbuddy2api/install
 	$(INSTALL_DIR) $(1)/usr/lib/workbuddy2api
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/usr/lib/workbuddy2api/wb_*.py $(1)/usr/lib/workbuddy2api/
+	$(INSTALL_DIR) $(1)/usr/lib/workbuddy2api/wb
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/usr/lib/workbuddy2api/wb/wb_*.py $(1)/usr/lib/workbuddy2api/wb/
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/usr/lib/workbuddy2api/dashboard.html $(1)/usr/lib/workbuddy2api/
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/usr/bin/workbuddy2api-warm $(1)/usr/bin/workbuddy2api-warm
@@ -102,6 +103,9 @@ endef
 define Package/workbuddy2api/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] || {
+	# 网关模块已下沉到 wb/：老包把它们装在上一级，opkg/apk 都不会删
+	# 已经不在清单里的文件，不清理就会两套并存（init.d 只用 wb/ 那份）。
+	rm -f /usr/lib/workbuddy2api/wb_*.py 2>/dev/null || true
 	mkdir -p /etc/workbuddy2api/accounts /etc/workbuddy2api/usage
 	chmod 700 /etc/workbuddy2api /etc/workbuddy2api/accounts
 	[ -f /etc/config/workbuddy2api ] && chmod 600 /etc/config/workbuddy2api

@@ -31,6 +31,9 @@ import json
 import os
 import queue
 import random
+# 本模块住在包根的 wb/ 子目录里：数据目录（accounts/ usage/ catalog/ media/）、
+# dashboard.html 与启动脚本都在包根，所以凡是要「包根」的地方都从这一层往上走。
+APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 单请求体上限。默认值从 50MB 收紧到 16MB，是「内存护栏」：body 先整体读成 bytes、
 # 再 decode 成 str、再 json.loads 成对象，实测 50MB body 的 decode+parse 峰值约
 # 109MB、单请求峰值约 160MB；而读 body 发生在 chat 信号量 acquire 之前、线程数又
@@ -1215,14 +1218,14 @@ _catalog_meta = {}
 #: （网关自己不读它）。与 usage 一样运行时产生、在 .gitignore 里，不参与提交
 #: 与更新；覆盖目录用 WB_PROXY_CATALOG_DIR。
 CATALOG_CACHE_DIR = os.environ.get("WB_PROXY_CATALOG_DIR") \
-    or os.path.join(os.path.dirname(os.path.abspath(__file__)), "catalog")
+    or os.path.join(APP_ROOT, "catalog")
 # Usage accounting: every upstream response carries a usage block, and the
-# proxy also records one JSONL line per request. Defaults to a folder next to
-# this script; override with --usage-dir or WB_PROXY_USAGE_DIR.
+# proxy also records one JSONL line per request. Defaults to a folder at the
+# package root (beside `wb/`); override with --usage-dir or WB_PROXY_USAGE_DIR.
 USAGE_DIR = os.environ.get("WB_PROXY_USAGE_DIR") \
-    or os.path.join(os.path.dirname(os.path.abspath(__file__)), "usage")
+    or os.path.join(APP_ROOT, "usage")
 USAGE_LOG = os.path.join(USAGE_DIR, "usage.jsonl")
-DASHBOARD_HTML = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard.html")
+DASHBOARD_HTML = os.path.join(APP_ROOT, "dashboard.html")
 USAGE_FIELDS = ("prompt_tokens", "completion_tokens", "reasoning_tokens",
                 "cached_tokens", "total_tokens", "credit")
 # Web-panel access control. The panel is gated by its own password (default
@@ -6872,7 +6875,7 @@ def _credits_sweep(targets, paced=True):
 
 # Release discovery only - the checker never downloads or installs anything.
 UPDATES = None
-ACCOUNTS_DIR = os.environ.get("ACCOUNTS_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'accounts')
+ACCOUNTS_DIR = os.environ.get("ACCOUNTS_DIR") or os.path.join(APP_ROOT, 'accounts')
 try:
     # Panel-set version overrides ride on top of the verified defaults; the
     # identity module only changes the version strings it sends.

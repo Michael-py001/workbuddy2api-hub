@@ -35,7 +35,9 @@ ROOT = os.path.dirname(HERE)
 MANIFEST = os.path.join(HERE, "portable.txt")
 MANIFEST_NAME = "release-manifest.json"
 MARKER = "<!-- release-download-block -->"
-SCHEMA = 1
+#: 2 = 网关模块下沉到 `wb/`（v1.10.9 之后）。更新器只在 schema >= 2 时清理
+#: 旧清单里已经消失的文件，老包（1）走原路径、不会误删。
+SCHEMA = 2
 
 # The folder every packaged file lives under. The asset this replaces nests the
 # same way, so extracting gives one folder instead of a loose pile, and the
@@ -75,7 +77,7 @@ def read_manifest(path=MANIFEST):
 def source_version(source=ROOT):
     """The version the code itself claims, from wb_proxy.py's two strings."""
     import re
-    with open(os.path.join(source, "wb_proxy.py"), encoding="utf-8") as fh:
+    with open(os.path.join(source, "wb", "wb_proxy.py"), encoding="utf-8") as fh:
         text = fh.read()
     server = re.search(r'server_version\s*=\s*"wb-proxy/([^"]+)"', text)
     if not server:
@@ -171,7 +173,7 @@ def build_portable(version, tag, out_path, source=ROOT, runtime_dir=None,
         # image never had, and `pricing/pricing.json` in particular would shadow
         # wb_pricing.py's inlined snapshot for good.
         "profiles": {"app": [p for p in files
-                              if (p.startswith("wb_") and p.endswith(".py"))
+                              if (p.startswith("wb/") and p.endswith(".py"))
                               or p == "dashboard.html"]},
         # The runtime is one managed subtree rather than 500 manifest lines.
         "runtime": {

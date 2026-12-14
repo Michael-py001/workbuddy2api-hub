@@ -29,11 +29,13 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+# 网关模块在 wb/ 子目录（无 __init__.py，靠 sys.path 平铺导入）。
+sys.path.insert(0, os.path.join(HERE, "wb"))
 
 import wb_pricing
 
 OUT = os.path.join(HERE, "pricing", "pricing.json")
-EMBED_TARGET = os.path.join(HERE, "wb_pricing.py")
+EMBED_TARGET = os.path.join(HERE, "wb", "wb_pricing.py")
 
 
 def extra_ids_from_file(path):

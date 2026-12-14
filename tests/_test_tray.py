@@ -115,8 +115,9 @@ class HomeDirTests(unittest.TestCase):
         self._dir.cleanup()
 
     def _touch_proxy(self, directory):
-        os.makedirs(directory, exist_ok=True)
-        with open(os.path.join(directory, launcher.PROXY_SCRIPT), "w") as fh:
+        script = os.path.join(directory, launcher.PROXY_SCRIPT)
+        os.makedirs(os.path.dirname(script), exist_ok=True)
+        with open(script, "w") as fh:
             fh.write("# stub\n")
 
     def test_exe_sitting_inside_the_package_finds_it(self):
@@ -169,8 +170,10 @@ class FindPythonwTests(unittest.TestCase):
         bundled = os.path.join(pkg, "python", "pythonw.exe")
         with open(bundled, "wb") as fh:
             fh.write(b"stub")
-        # 有 python/ 还不够：home 的判据始终是 wb_proxy.py 在不在。
-        with open(os.path.join(pkg, launcher.PROXY_SCRIPT), "w") as fh:
+        # 有 python/ 还不够：home 的判据始终是 wb/wb_proxy.py 在不在。
+        script = os.path.join(pkg, launcher.PROXY_SCRIPT)
+        os.makedirs(os.path.dirname(script), exist_ok=True)
+        with open(script, "w") as fh:
             fh.write("# stub\n")
         launcher.frozen = lambda: True
         launcher.exe_path = lambda: os.path.join(pkg, "WorkBuddyTray.exe")
@@ -310,6 +313,7 @@ class PreflightTests(unittest.TestCase):
 
     def _home_with(self, directory, code, text):
         script = os.path.join(directory, launcher.PROXY_SCRIPT)
+        os.makedirs(os.path.dirname(script), exist_ok=True)
         with open(script, "w", encoding="utf-8") as fh:
             fh.write("import sys\n")
             fh.write("print(%r)\n" % text)

@@ -25,8 +25,10 @@ import platform
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if ROOT not in sys.path:
-    sys.path.insert(0, ROOT)
+# 网关模块在 wb/ 子目录（无 __init__.py，靠 sys.path 平铺导入）。
+for _path in (ROOT, os.path.join(ROOT, "wb")):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
 import wb_accounts
 import wb_identity

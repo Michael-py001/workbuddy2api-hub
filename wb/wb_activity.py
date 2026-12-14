@@ -83,7 +83,9 @@ def data_dir():
     if _data_dir_override:
         return _data_dir_override
     env = os.environ.get("WB_PROXY_USAGE_DIR")
-    return env or os.path.join(os.path.dirname(os.path.abspath(__file__)), "usage")
+    # 本模块在包根的 wb/ 下，usage/ 与包根同级。
+    return env or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "usage")
 
 
 def history_path():

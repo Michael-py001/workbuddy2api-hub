@@ -1,7 +1,7 @@
 # wrt/ — OpenWrt 打包配方
 
 这里放 WorkBuddy2API-Hub 的 OpenWrt 安装包配方。配方本身来自
-[#190](https://github.com/ardeyouxipianyi/workbuddy2api-hub/issues/190) 引用的
+[#190](https://github.com/Michael-py001/workbuddy2api-hub/issues/190) 引用的
 `aodianjun/workbuddy2api-hub/wrt/`，逐项审计后并入本仓库，**只保留打包与运行
 需要的东西**（审计结论见文末）。
 
@@ -18,8 +18,10 @@ wrt/
         └── files/                 # init.d、uci 配置、面板缓存预热脚本
 ```
 
-两种包的内容一致：`wb_*.py` + `dashboard.html`（纯 Python 标准库）+
+两种包的内容一致：`wb/wb_*.py` + `dashboard.html`（纯 Python 标准库）+
 `/etc/init.d/workbuddy2api` + `/etc/config/workbuddy2api` + `/usr/bin/workbuddy2api-warm`。
+装到设备上是 `/usr/lib/workbuddy2api/wb/` 放模块、`/usr/lib/workbuddy2api/` 放 `dashboard.html`
+（与仓库布局一致）；`postinst` 会顺手删掉老版本留在上一级的 `wb_*.py`。
 
 | 产物 | 适用系统 | 安装方式 |
 | --- | --- | --- |

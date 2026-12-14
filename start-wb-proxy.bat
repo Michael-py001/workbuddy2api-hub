@@ -21,7 +21,7 @@ rem ===========================================================
 set "PORT=%~1"
 if "%PORT%"=="" set "PORT=8788"
 set "HERE=%~dp0"
-set "SCRIPT=%HERE%wb_proxy.py"
+set "SCRIPT=%HERE%wb\wb_proxy.py"
 set "PYARGS=--port %PORT%"
 
 if not exist "%SCRIPT%" goto no_script
@@ -134,7 +134,7 @@ pause
 exit /b 1
 
 :no_script
-echo [ERROR] wb_proxy.py not found next to this script.
+echo [ERROR] wb\wb_proxy.py not found next to this script.
 echo         expected: %SCRIPT%
 echo.
 pause

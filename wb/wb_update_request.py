@@ -180,7 +180,7 @@ def backups():
     if _systemd_enabled():
         return {"source": "systemd", "backups": _root_backups()}
     if external_enabled() or wb_update_portable.available():
-        root = os.path.dirname(os.path.abspath(__file__))
+        root = wb_update_portable.app_root()
         entries = wb_update_portable.list_backups(root)
         for entry in entries:
             entry["source"] = "local"
@@ -201,7 +201,7 @@ def apply_keep_backups(keep):
     """
     if _systemd_enabled():
         return []
-    root = os.path.dirname(os.path.abspath(__file__))
+    root = wb_update_portable.app_root()
     try:
         shutil.rmtree(os.path.join(wb_update_portable.backups_dir(root),
                                    wb_update_portable.SAFETY_DIR),
@@ -245,7 +245,7 @@ def _request_fields(version, port):
         # which directory to replace; the systemd worker ignores extras.
         "pid": os.getpid(),
         "port": int(port),
-        "root": os.path.dirname(os.path.abspath(__file__)),
+        "root": wb_update_portable.app_root(),
     }
     # 镜像 / 自建 rootfs 部署只拥有应用层（wb_*.py + dashboard.html）。把档位随
     # 请求带下去，执行者就不会再写进 start-wb-proxy*、ops/ 和 pricing/pricing.json

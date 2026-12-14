@@ -24,6 +24,8 @@ os.environ["ACCOUNTS_DIR"] = _startup_dir.name
 # or this suite would write that journal into the checkout.
 os.environ["WB_PROXY_USAGE_DIR"] = _startup_dir.name
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wb"))
 
 import wb_accounts as accounts
 import wb_proxy as proxy

@@ -27,6 +27,8 @@ import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(ROOT, "wb"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from _isolated_dirs import isolated_data_dirs  # noqa: E402
@@ -240,7 +242,7 @@ print("[6] the module lock is actually used (guards against it going dead again)
 # 里必须出现一次对 _LOCK 的 with。这样将来有人把锁删掉时，这个套件会红。
 import ast
 
-tree = ast.parse(open(os.path.join(ROOT, "wb_codearts.py"), encoding="utf-8").read())
+tree = ast.parse(open(os.path.join(ROOT, "wb", "wb_codearts.py"), encoding="utf-8").read())
 target = None
 for node in tree.body:
     if isinstance(node, ast.FunctionDef) and node.name == "save_config":

@@ -29,6 +29,8 @@ import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(ROOT, "wb"))
 
 from _isolated_dirs import isolated_data_dirs  # noqa: E402  (its own data root)
 
@@ -114,12 +116,14 @@ def run_cli(args, env=None):
         child.pop(name, None)
     child["PATH"] = ""
     child["PYTHONPATH"] = ROOT
+    # 网关模块在 wb/ 下，子进程同样要能找到它。
+    child["PYTHONPATH"] = os.pathsep.join([ROOT, os.path.join(ROOT, "wb")])
     child["PYTHONIOENCODING"] = "utf-8"
     if env:
         child.update(env)
     try:
         proc = subprocess.run(
-            [sys.executable, os.path.join(ROOT, "wb_agents.py")] + list(args),
+            [sys.executable, os.path.join(ROOT, "wb", "wb_agents.py")] + list(args),
             capture_output=True, stdin=subprocess.DEVNULL, cwd=ROOT, env=child,
             timeout=60)
     except subprocess.TimeoutExpired:
@@ -424,7 +428,7 @@ class CliDispatch(wb_proxy.Handler):
 request = CliDispatch("/agents/cli")
 request.do_GET()
 body = request.wfile.getvalue()
-with open(os.path.join(ROOT, "wb_agents.py"), "rb") as fh:
+with open(os.path.join(ROOT, "wb", "wb_agents.py"), "rb") as fh:
     source = fh.read()
 check("served without a panel session (200)", request.status == 200, request.status)
 check("body is the repository file, byte for byte", body == source,

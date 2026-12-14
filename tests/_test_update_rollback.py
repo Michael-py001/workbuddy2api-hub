@@ -17,6 +17,8 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wb"))
 
 import wb_settings as S
 import wb_update_portable as U
@@ -46,13 +48,17 @@ def read(path):
 
 
 def make_install(d, version="2.0.0"):
-    """A minimal app root that looks like an installed gateway."""
+    """A minimal app root that looks like an installed gateway.
+
+    The gateway modules live in `wb/` (v1.10.9 之后), so the manifest and the
+    files on disk both carry that prefix.
+    """
     root = os.path.join(d, "app")
-    write(os.path.join(root, "wb_proxy.py"), proxy_source(version))
+    write(os.path.join(root, "wb", "wb_proxy.py"), proxy_source(version))
     write(os.path.join(root, "dashboard.html"), "<html>%s</html>" % version)
     write(os.path.join(root, "release-manifest.json"),
-          json.dumps({"version": version, "root": ".",
-                      "files": ["wb_proxy.py", "dashboard.html"]}))
+          json.dumps({"schema": 2, "version": version, "root": ".",
+                      "files": ["wb/wb_proxy.py", "dashboard.html"]}))
     return root
 
 
@@ -63,10 +69,10 @@ def make_backup(root, dir_version, content_version, files=None, absent=None,
     `dir_version` is the folder suffix (the update it was taken for); the files
     inside carry `content_version`, the version a restore lands on.
     """
-    files = files or ["wb_proxy.py", "dashboard.html"]
+    files = files or ["wb/wb_proxy.py", "dashboard.html"]
     absent = absent or []
     backup = os.path.join(root, "updates", U.BACKUP_PREFIX + dir_version)
-    write(os.path.join(backup, "wb_proxy.py"), proxy_source(content_version))
+    write(os.path.join(backup, "wb", "wb_proxy.py"), proxy_source(content_version))
     write(os.path.join(backup, "dashboard.html"), "<html>%s</html>" % content_version)
     for rel in absent:
         pass
@@ -136,7 +142,7 @@ class BackupInspectionTests(unittest.TestCase):
     def test_a_backup_whose_metadata_disagrees_with_its_folder_is_rejected(self):
         backup = make_backup(self.root, "2.0.0", "1.0.0")
         write(os.path.join(backup, "backup.json"),
-              json.dumps({"version": "9.9.9", "saved": ["wb_proxy.py",
+              json.dumps({"version": "9.9.9", "saved": ["wb/wb_proxy.py",
                                                         "dashboard.html"],
                           "absent": []}))
         entries = U.list_backups(self.root)
@@ -145,14 +151,14 @@ class BackupInspectionTests(unittest.TestCase):
 
     def test_a_backup_without_a_readable_version_is_rejected(self):
         backup = make_backup(self.root, "2.0.0", "1.0.0")
-        write(os.path.join(backup, "wb_proxy.py"), "# no version here\n")
+        write(os.path.join(backup, "wb", "wb_proxy.py"), "# no version here\n")
         entries = U.list_backups(self.root)
         self.assertFalse(entries[0]["complete"])
         self.assertIn("没有可识别的版本", entries[0]["reason"])
 
     def test_a_file_count_that_disagrees_with_the_manifest_is_rejected(self):
         make_backup(self.root, "2.0.0", "1.0.0",
-                    manifest_files=["wb_proxy.py", "dashboard.html", "extra.py"])
+                    manifest_files=["wb/wb_proxy.py", "dashboard.html", "extra.py"])
         entries = U.list_backups(self.root)
         self.assertFalse(entries[0]["complete"])
         self.assertIn("manifest", entries[0]["reason"])
@@ -165,7 +171,7 @@ class BackupInspectionTests(unittest.TestCase):
 
     def test_an_incomplete_backup_is_never_found(self):
         backup = make_backup(self.root, "2.0.0", "1.0.0")
-        os.remove(os.path.join(backup, "wb_proxy.py"))
+        os.remove(os.path.join(backup, "wb", "wb_proxy.py"))
         self.assertIsNone(U.find_backup(self.root, "1.0.0"))
 
 
@@ -234,7 +240,7 @@ class RollbackTests(unittest.TestCase):
 
     def test_a_rollback_restores_the_backed_up_version(self):
         self.assertEqual(self._run(), 0)
-        self.assertIn("1.0.0", read(os.path.join(self.root, "wb_proxy.py")))
+        self.assertIn("1.0.0", read(os.path.join(self.root, "wb", "wb_proxy.py")))
         self.assertEqual(self._state()["state"], "restored")
         self.assertEqual(self._state()["version"], "1.0.0")
 
@@ -275,7 +281,7 @@ class RollbackTests(unittest.TestCase):
         state = self._state()
         self.assertEqual(state["state"], "failed")
         self.assertIn("已恢复到回退前的版本", state["message"])
-        self.assertIn("2.0.0", read(os.path.join(self.root, "wb_proxy.py")))
+        self.assertIn("2.0.0", read(os.path.join(self.root, "wb", "wb_proxy.py")))
         self.assertGreaterEqual(calls["n"], 2)
 
     def test_rollback_cleans_the_download_folder_and_prunes(self):
@@ -679,9 +685,11 @@ class RetentionApplyTests(unittest.TestCase):
         shutil.rmtree(self.d, ignore_errors=True)
 
     def _apply(self, keep):
+        # apply_keep_backups() 用 wb_update_portable.app_root() 定位应用根，
+        # 所以这里替换那个函数（而不是再改 __file__：模块已经不在包根）。
         with mock.patch.object(R, "_systemd_enabled", return_value=False), \
-                mock.patch.object(R, "__file__",
-                                  os.path.join(self.root, "wb_update_request.py")):
+                mock.patch.object(R.wb_update_portable, "app_root",
+                                  return_value=self.root):
             return R.apply_keep_backups(keep)
 
     def test_zero_drops_every_folder_and_the_stale_safety_copy(self):

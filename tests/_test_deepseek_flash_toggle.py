@@ -1,8 +1,13 @@
 """Tests for the deepseek-v4.1-flash catalog model entry."""
+import os
+import sys
 import tempfile
 import unittest
 
-import wb_proxy
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wb"))
+
+import wb_proxy  # noqa: E402
 
 
 class DeepseekFlashCatalogTests(unittest.TestCase):

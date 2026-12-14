@@ -22,11 +22,17 @@ import time
 import urllib.request
 import zipfile
 
-REPO_DEFAULT = "ardeyouxipianyi/workbuddy2api-hub"
+REPO_DEFAULT = "Michael-py001/workbuddy2api-hub"
 UPDATES_DIR = "updates"
 STATUS_NAME = "status.json"
 MANIFEST_NAME = "release-manifest.json"
-HELPER_NAME = "wb_update_apply.py"
+#: 网关模块下沉到包根的 `wb/` 之后，更新 helper 与 wb_proxy.py 也跟着走。
+#: 所有拼路径的地方（可用性检查、解包校验、启动 helper、读备份版本）都用
+#: 这两个常量，别再写字面量。
+#: 清单与 zip 里的路径一律是正斜杠，所以它们也写成正斜杠：os.path.join 在
+#: Windows 上照样接受，不必按平台换分隔符。
+HELPER_NAME = "wb/wb_update_apply.py"
+PROXY_NAME = "wb/wb_proxy.py"
 BACKUP_PREFIX = "backup-"
 #: Transient copy of the live app layer taken while a rollback is in flight.
 #: It is not a retained backup (it is removed once the rollback succeeds); it
@@ -48,9 +54,20 @@ class UpdateError(Exception):
     """A user-visible reason the portable update was refused."""
 
 
-def app_root():
-    """The folder holding wb_proxy.py (the package's `wb-proxy/`)."""
+def app_dir():
+    """The folder this module lives in (the package's `wb-proxy/wb/`)."""
     return os.path.dirname(os.path.abspath(__file__))
+
+
+def app_root():
+    """The application root: `wb_proxy.py`'s package folder (`wb-proxy/`).
+
+    The gateway modules moved into `wb/`, so this is one level above them. The
+    things that hang off it - release-manifest.json's sibling `updates/`,
+    `python/`, the start scripts the updater restarts with - all stay at the
+    package root.
+    """
+    return os.path.dirname(app_dir())
 
 
 def package_root():
@@ -220,7 +237,7 @@ def validate_stage(stage, version, root_name):
     for rel in manifest["files"]:
         if not os.path.isfile(os.path.join(stage, root_name, *rel.split("/"))):
             raise UpdateError("更新包缺少 %s" % rel)
-    proxy = os.path.join(stage, root_name, "wb_proxy.py")
+    proxy = os.path.join(stage, root_name, PROXY_NAME)
     with open(proxy, encoding="utf-8") as fh:
         text = fh.read()
     match = re.search(r'server_version\s*=\s*"wb-proxy/([^"]+)"', text)
@@ -253,7 +270,7 @@ def profile_files(manifest, profile=None):
         raise UpdateError("更新包没有部署档位 %s" % profile)
     keep = {rel for rel in chosen if isinstance(rel, str)}
     selected = [rel for rel in files if rel in keep]
-    if "wb_proxy.py" not in selected or "dashboard.html" not in selected:
+    if PROXY_NAME not in selected or "dashboard.html" not in selected:
         raise UpdateError("部署档位 %s 缺少应用层文件" % profile)
     return selected
 
@@ -284,21 +301,123 @@ def backup_current(root, package, files, version):
     return backup, saved, absent
 
 
-def apply_stage(stage, root, package, manifest, files=None):
+def record_stale(backup, stale):
+    """Add the removed paths to backup.json so a rollback can restore them.
+
+    remove_stale() copies each file into the backup folder *before* deleting
+    it; this records which ones, so the restore path knows what to put back.
+    Rewriting rather than patching keeps the file readable if the process dies
+    here: a missing key simply means "nothing extra to restore".
+    """
+    if not backup or not stale:
+        return
+    path = os.path.join(backup, "backup.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            meta = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return
+    if not isinstance(meta, dict):
+        return
+    meta["stale"] = list(stale)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(meta, fh)
+    os.replace(tmp, path)
+
+
+def apply_stage(stage, root, package, manifest, files=None, backup=None):
+    """Replace the managed files, then drop the ones this release no longer owns.
+
+    `files` is the profile-filtered subset when a deployment only owns the app
+    layer; the new manifest's `files` is what the package as a whole manages.
+    Either way, anything the *old* manifest listed and the new one does not is
+    stale: the gateway modules moved from the package root into `wb/`, so an
+    upgrade from a pre-move package would otherwise leave 36 dead `wb_*.py`
+    files beside the new `wb/` folder.
+
+    `backup` is the folder `backup_current` just wrote. Stale files are copied
+    into it before they are deleted, so a rollback can put them back - they are
+    not in the new manifest, so `backup_current` did not save them. Returns the
+    paths that were removed.
+    """
     source_root = os.path.join(stage, manifest["root"])
     for rel in (manifest["files"] if files is None else files):
         src = os.path.join(source_root, *rel.split("/"))
         dst = os.path.join(root, *rel.split("/"))
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy2(src, dst)
+    stale = remove_stale(package, root, manifest, backup)
+    # Recorded here rather than by the caller: a rollback reads it from
+    # backup.json, so anything that applies a stage must leave it behind.
+    record_stale(backup, stale)
     shutil.copy2(os.path.join(stage, MANIFEST_NAME),
                  os.path.join(package, MANIFEST_NAME))
+    return stale
 
 
-def restore_backup(backup, root, package, saved, absent):
+def remove_stale(package, root, manifest, backup=None):
+    """Delete files the previous manifest owned and this one does not.
+
+    Only a schema >= 2 package asks for this: the cleanup is what makes the
+    `wb/` move survivable, and a manifest written before the move cannot know
+    which of its files are about to disappear. A package without a readable old
+    manifest removes nothing - guessing here would delete user files.
+    """
+    try:
+        schema = int(manifest.get("schema") or 0)
+    except (TypeError, ValueError):
+        return []
+    if schema < 2:
+        return []
+    try:
+        old = load_manifest(os.path.join(package, MANIFEST_NAME))
+    except (UpdateError, OSError):
+        return []
+    keep = set(manifest["files"])
+    stale = [rel for rel in old["files"] if rel not in keep]
+    removed = []
+    for rel in stale:
+        path = os.path.join(root, *rel.split("/"))
+        if backup:
+            # Save it first: a rollback has to be able to put this file back,
+            # and nothing else has a copy of it.
+            dst = os.path.join(backup, *rel.split("/"))
+            try:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(path, dst)
+            except OSError:
+                pass
+        try:
+            os.remove(path)
+        except OSError:
+            continue          # already gone, or a directory we must not touch
+        removed.append(rel)
+        # A now-empty folder goes too; a non-empty one keeps its user files.
+        parent = os.path.dirname(path)
+        while os.path.abspath(parent) != os.path.abspath(root):
+            try:
+                os.rmdir(parent)
+            except OSError:
+                break
+            parent = os.path.dirname(parent)
+    return removed
+
+
+def restore_backup(backup, root, package, saved, absent, stale=()):
     for rel in saved:
         src = os.path.join(backup, *rel.split("/"))
         dst = os.path.join(root, *rel.split("/"))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copy2(src, dst)
+    # Files the new manifest dropped were copied into the backup by
+    # remove_stale() before deletion, so a rollback puts the old layout back
+    # exactly as it was.
+    for rel in stale:
+        src = os.path.join(backup, *rel.split("/"))
+        dst = os.path.join(root, *rel.split("/"))
+        if not os.path.isfile(src):
+            continue
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy2(src, dst)
     for rel in absent:
@@ -340,7 +459,8 @@ def recover_incomplete(root, package, status_file):
     absent = meta.get("absent") if isinstance(meta, dict) else None
     if not isinstance(saved, list) or not isinstance(absent, list):
         return False
-    restore_backup(backup, root, package, saved, absent)
+    restore_backup(backup, root, package, saved, absent,
+                   read_backup_stale(backup))
     _write_status("rolled_back", version, "上次更新未完成，已回滚",
                   path=status_file)
     return True
@@ -373,6 +493,26 @@ def read_backup_meta(backup):
     if not all(isinstance(x, str) and x for x in saved + absent):
         return None
     return version, saved, absent
+
+
+def read_backup_stale(backup):
+    """The paths the *new* manifest dropped and this backup kept a copy of.
+
+    A separate reader rather than a fourth tuple slot: every existing caller
+    destructures three values, and a backup written before the `wb/` move has
+    no such key at all. An unreadable list means "restore nothing extra".
+    """
+    try:
+        with open(os.path.join(backup, "backup.json"), encoding="utf-8") as fh:
+            meta = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        return []
+    if not isinstance(meta, dict):
+        return []
+    stale = meta.get("stale")
+    if not isinstance(stale, list):
+        return []
+    return [x for x in stale if isinstance(x, str) and x]
 
 
 def _served_version(path):
@@ -411,7 +551,7 @@ def backup_version(backup):
     and restoring it lands on 1.7.24. The folder name is therefore not what a
     user should see — this is.
     """
-    return _served_version(os.path.join(backup, "wb_proxy.py"))
+    return _served_version(os.path.join(backup, PROXY_NAME))
 
 
 def backup_complete(backup, dir_version=None):
@@ -810,7 +950,8 @@ def run_update(root, package, tag, version, port, lan, pid, repo,
             raise UpdateError("端口 %s 未在超时内释放" % port)
 
         mark("applying", "正在安装程序")
-        apply_stage(stage, root, package, manifest, files)
+        state["stale"] = apply_stage(stage, root, package, manifest, files,
+                                     backup=backup)
         state["applied"] = True
 
         mark("restarting", "正在重启网关")
@@ -828,7 +969,8 @@ def run_update(root, package, tag, version, port, lan, pid, repo,
             try:
                 if state["backup"]:
                     restore_backup(state["backup"], root, package,
-                                   state["saved"], state["absent"])
+                                   state["saved"], state["absent"],
+                                   state.get("stale") or ())
                 if start_service_fn is not None:
                     start_service_fn(root, port, lan, visible)
                 wait_health(port)
@@ -904,7 +1046,8 @@ def run_rollback(root, package, version, port, pid, status_file=None,
             raise UpdateError("没有可回退到 %s 的备份" % version)
         meta = read_backup_meta(backup) or ("", [], [])
         _saved_version, saved, absent = meta
-        files = list(saved) + list(absent)
+        stale = read_backup_stale(backup)
+        files = list(saved) + list(absent) + list(stale)
 
         mark("restoring", "正在回退到 %s" % version)
         try:
@@ -920,7 +1063,7 @@ def run_rollback(root, package, version, port, pid, status_file=None,
         if not wait_port_free(port):
             raise UpdateError("端口 %s 未在超时内释放" % port)
 
-        restore_backup(backup, root, package, saved, absent)
+        restore_backup(backup, root, package, saved, absent, stale)
         state["applied"] = True
 
         mark("restarting", "正在重启网关")

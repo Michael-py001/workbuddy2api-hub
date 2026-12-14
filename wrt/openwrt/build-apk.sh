@@ -6,11 +6,11 @@
 #   sh wrt/openwrt/build-apk.sh <SDK 目录> [应用源码目录]
 #
 #   <SDK 目录>      OpenWrt 25.12.x SDK（例：openwrt-sdk-25.12.2-x86-64_gcc-14.3.0_musl.Linux-x86_64）
-#   [应用源码目录]  含 wb_*.py + dashboard.html 的目录（可选，默认本仓库检出）。
+#   [应用源码目录]  含 wb/wb_*.py + dashboard.html 的目录（可选，默认本仓库检出）。
 #
 # 做的事：
 #   1) 准备应用源码，校验版本号与 Makefile 的 PKG_VERSION 一致
-#   2) 只挑 wb_*.py + dashboard.html 同步进 wrt/openwrt/workbuddy2api/files/usr/lib/workbuddy2api/
+#   2) 只挑 wb/wb_*.py + dashboard.html 同步进 wrt/openwrt/workbuddy2api/files/usr/lib/workbuddy2api/
 #   3) 把 wrt/openwrt/workbuddy2api 拷进 SDK/package/
 #   4) make package/workbuddy2api/compile（-j1，低配机器/容器上更稳）
 #   5) 产物拷到 wrt/apk/workbuddy2api-<版本>-r<发布号>.apk 并打印 sha256
@@ -41,15 +41,15 @@ if [ -z "$APP_SRC" ]; then
 	echo "==> 1/5 未指定应用源码目录，按仓库检出取: $APP_SRC"
 fi
 
-[ -f "$APP_SRC/wb_proxy.py" ] || {
-	echo "错误: $APP_SRC 里没有 wb_proxy.py（应用源码目录应指向含 wb_*.py 的仓库根）" >&2; exit 1; }
+[ -f "$APP_SRC/wb/wb_proxy.py" ] || {
+	echo "错误: $APP_SRC 里没有 wb/wb_proxy.py（应用源码目录应指向含 wb/ 的仓库根）" >&2; exit 1; }
 [ -f "$APP_SRC/dashboard.html" ] || { echo "错误: $APP_SRC 里没有 dashboard.html" >&2; exit 1; }
 
-DETECTED_VER="$(sed -n 's/.*server_version = "wb-proxy\/\([0-9.]*\)".*/\1/p' "$APP_SRC/wb_proxy.py" | head -n1)"
+DETECTED_VER="$(sed -n 's/.*server_version = "wb-proxy\/\([0-9.]*\)".*/\1/p' "$APP_SRC/wb/wb_proxy.py" | head -n1)"
 MAKE_VER="$(mk_var "$REPO/openwrt/workbuddy2api/Makefile" PKG_VERSION)"
 PKG_REL="$(mk_var "$REPO/openwrt/workbuddy2api/Makefile" PKG_RELEASE)"
 echo "    源码版本: ${DETECTED_VER:-未知}    Makefile: $MAKE_VER-r${PKG_REL:-?}"
-[ -n "$DETECTED_VER" ] || { echo "错误: 从 $APP_SRC/wb_proxy.py 解析不出 server_version" >&2; exit 1; }
+[ -n "$DETECTED_VER" ] || { echo "错误: 从 $APP_SRC/wb/wb_proxy.py 解析不出 server_version" >&2; exit 1; }
 [ "$DETECTED_VER" = "$MAKE_VER" ] || {
 	echo "错误: 源码版本（$DETECTED_VER）与 Makefile PKG_VERSION（${MAKE_VER:-未知}）不一致。" >&2
 	echo "      升级时请把 wrt/openwrt/workbuddy2api/Makefile 的 PKG_VERSION 改成 $DETECTED_VER。" >&2
@@ -58,12 +58,12 @@ echo "    源码版本: ${DETECTED_VER:-未知}    Makefile: $MAKE_VER-r${PKG_RE
 
 # ---- 2. 同步进包目录 --------------------------------------------------------
 
-echo "==> 2/5 同步应用源码进包目录（只带 wb_*.py + dashboard.html）"
+echo "==> 2/5 同步应用源码进包目录（只带 wb/wb_*.py + dashboard.html）"
 DST="$REPO/openwrt/workbuddy2api/files/usr/lib/workbuddy2api"
 rm -rf "$DST"
-mkdir -p "$DST"
-for f in "$APP_SRC"/wb_*.py; do
-	cp "$f" "$DST/"
+mkdir -p "$DST/wb"
+for f in "$APP_SRC"/wb/wb_*.py; do
+	cp "$f" "$DST/wb/"
 done
 cp "$APP_SRC/dashboard.html" "$DST/"
 ls "$DST" | wc -l | xargs echo "    文件数:"

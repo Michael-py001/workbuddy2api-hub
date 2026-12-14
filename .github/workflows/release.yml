@@ -322,6 +322,9 @@ jobs:
           # The launcher has to look exactly where the runtime is.
           $bat = Get-Content (Join-Path $root 'start-wb-proxy.bat') -Raw
           if ($bat -notmatch 'python\\python\.exe') { throw "启动脚本没有找 python\python.exe" }
+          # ...and where the gateway is: the modules moved into wb/, so a
+          # launcher still pointing at the package root would start nothing.
+          if ($bat -notmatch 'wb\\wb_proxy\.py') { throw "启动脚本没有找 wb\wb_proxy.py" }
 
           # The tray has to be inside the package AND able to start from where
           # it landed. --selftest resolves home_dir() from the exe's own folder
@@ -340,7 +343,13 @@ jobs:
 
           & $py --version
           if ($LASTEXITCODE -ne 0) { throw "包内运行时无法执行" }
-          Push-Location $root
+          # 网关模块在 wb/ 下（没有 __init__.py，靠 sys.path 导入），所以
+          # import 要在那个目录里跑；数据目录与 dashboard.html 仍在包根。
+          $app = Join-Path $root 'wb'
+          if (-not (Test-Path (Join-Path $app 'wb_proxy.py'))) {
+            throw "包内没有 wb\wb_proxy.py（模块目录结构不对）"
+          }
+          Push-Location $app
           try {
             & $py -c "import wb_proxy, wb_accounts, wb_pricing, wb_atrest, wb_webagent, wb_webtools, wb_scheduler, wb_tasks; print('app imports ok')"
             if ($LASTEXITCODE -ne 0) { throw "包内运行时跑不动应用模块" }
@@ -349,7 +358,7 @@ jobs:
           $outLog = Join-Path $env:RUNNER_TEMP 'smoke-out.log'
           $errLog = Join-Path $env:RUNNER_TEMP 'smoke-err.log'
           $proc = Start-Process -FilePath $py `
-            -ArgumentList 'wb_proxy.py', '--host', '127.0.0.1', '--port', '8799' `
+            -ArgumentList 'wb/wb_proxy.py', '--host', '127.0.0.1', '--port', '8799' `
             -WorkingDirectory $root -PassThru -WindowStyle Hidden `
             -RedirectStandardOutput $outLog -RedirectStandardError $errLog
           try {

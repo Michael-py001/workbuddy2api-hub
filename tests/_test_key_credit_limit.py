@@ -21,6 +21,8 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wb"))
 _TMP = tempfile.mkdtemp(prefix="wb-keycredit-")
 os.environ["WB_PROXY_USAGE_DIR"] = _TMP
 

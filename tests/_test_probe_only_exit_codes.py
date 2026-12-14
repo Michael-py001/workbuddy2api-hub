@@ -31,10 +31,13 @@ PY = os.path.join(ROOT, "python", "python.exe")
 if not os.path.exists(PY):
     PY = sys.executable
 sys.path.insert(0, HERE)
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "wb"))
 
 import _lifecycle as life            # noqa: E402
 
-PROXY = os.path.join(ROOT, "wb_proxy.py")
+PROXY = os.path.join(ROOT, "wb", "wb_proxy.py")
 PASS = 0
 FAIL = 0
 WORK = tempfile.mkdtemp(prefix="wb-probe-only-")

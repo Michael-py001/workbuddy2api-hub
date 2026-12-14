@@ -5,6 +5,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wb"))
 
 import wb_accounts
 import wb_settings
@@ -92,7 +94,7 @@ class ReserveCreditsTests(unittest.TestCase):
     def test_record_usage_feeds_the_balance(self):
         """Wiring pin: the deduction has to sit on the one usage choke point."""
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                            "wb_proxy.py")
+                            "wb", "wb_proxy.py")
         with open(path, encoding="utf-8") as fh:
             source = fh.read()
         self.assertIn('acc.consume_credit(fields["credit"])', source)

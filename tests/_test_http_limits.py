@@ -35,6 +35,8 @@ from http.server import ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(ROOT, "wb"))
 
 # 导入 wb_proxy 前先把可写目录指到临时区：模块级虽不落盘，但保持一致，避免任何
 # 意外路径写进仓库（与 _test_anthropic_http.py 同一套做法）。
@@ -184,7 +186,7 @@ class BacklogTests(unittest.TestCase):
         ThreadingHTTPServer。源码文本断言与 _test_release_engineering.py 的
         做法一致（那类接线没有便宜的运行期入口）。
         """
-        with open(os.path.join(ROOT, "wb_proxy.py"), encoding="utf-8") as fh:
+        with open(os.path.join(ROOT, "wb", "wb_proxy.py"), encoding="utf-8") as fh:
             src = fh.read()
         self.assertIn("server = GatewayServer((args.host, args.port), Handler)",
                       src,
@@ -303,6 +305,8 @@ class PayloadCapTests(unittest.TestCase):
         env = dict(os.environ)
         env["WB_MAX_PAYLOAD_BYTES"] = str(32 * 1024 * 1024)
         env["PYTHONPATH"] = ROOT
+        # 网关模块在 wb/ 下，子进程同样要能找到它。
+        env["PYTHONPATH"] = os.pathsep.join([ROOT, os.path.join(ROOT, "wb")])
         done = subprocess.run(
             [sys.executable, "-c",
              "import wb_proxy; print(wb_proxy.MAX_PAYLOAD_BYTES)"],

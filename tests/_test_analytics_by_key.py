@@ -33,6 +33,8 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wb"))
 _TMP = tempfile.mkdtemp(prefix="wb-bykey-")
 # WB_PROXY_USAGE_DIR is read at import, but ACCOUNTS_DIR is not configurable
 # that way - wb_proxy hard-codes it next to the script - so setting the

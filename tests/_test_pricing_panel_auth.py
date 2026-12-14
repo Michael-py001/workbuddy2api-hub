@@ -22,6 +22,8 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(ROOT, "wb"))
 from _isolated_dirs import isolated_data_dirs  # noqa: E402  (its own data root)
 
 import wb_proxy as proxy          # noqa: E402

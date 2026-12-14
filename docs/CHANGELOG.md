@@ -1,3 +1,15 @@
+## Unreleased
+
+仓库结构整理：网关模块下沉到 `wb/`，便携包清单升到 schema 2 并学会清理旧文件。
+
+- **模块下沉到 `wb/`**：`wb_proxy.py` 与其余 35 个 `wb_*.py` 从仓库根收进 `wb/`，根目录只剩启动脚本、文档与部署配置。`wb/` 里没有 `__init__.py`——模块之间仍是平铺导入，靠 `sys.path` 而非包导入，所以 36 个模块的 import 语句一行没改。数据目录（`accounts/` `usage/` `catalog/` `media/` `pricing/`）、`dashboard.html` 与启动脚本留在包根，13 处 `__file__` 路径解析按「要包根还是要同目录兄弟」逐个判定后分开处理。同步改动：4 个启动脚本与它们的生成器、托盘 `PROXY_SCRIPT`、`Dockerfile`、OpenWrt 两个打包脚本与包 Makefile 及 init.d、`release/portable.txt`（36 行加前缀）、`release/release_tools.py` 的 `profiles.app` 与 `source_version()`、发布工作流的冒烟断言（`Push-Location` 与 `--port` 启动路径）、195 个测试套件的导入引导。
+- **便携包清单 schema 2：老包升级会清掉旧文件**：更新器原本只覆盖清单里的文件、从不删除离开清单的，模块下沉后老安装的根目录会永久留下 36 个死文件。`apply_stage()` 现在把「旧清单列出、新清单不再列出」的文件先拷进备份再删除，路径记进 `backup.json` 的 `stale`，`restore_backup()` 在回滚时放回；`remove_stale()` 只在新清单 `schema >= 2` 时执行，读不到旧清单就一个不删。三条回滚入口（更新失败、手动回退、崩溃恢复）都接上了。**已知局限**：第一次从老包升级时执行的是磁盘上已有的旧 helper，它不认识这一步，那一次仍会留下残留，第二次更新由新 helper 清掉。
+- **更新器里硬编码的模块路径全部跟着走**：`HELPER_NAME` 与新增的 `PROXY_NAME` 改成带 `wb/` 前缀的常量，覆盖解包版本校验、`profile_files()` 的档位判据、备份版本读取、external 执行器的目标目录校验，以及 systemd/aliyun 更新器的 `required` 集合与 `_current_version()`；后者同时把 `schema` 门禁从 `!= 1` 放宽为 `not in (1, 2)`，否则每个新包都会被判「目录结构不匹配」。
+- **OpenWrt 包改为 `usr/lib/workbuddy2api/wb/` 放模块**：Makefile 的 install 规则、`build-apk.sh` / `build-ipk.sh` 的同步目标、init.d 的 `PROG` 一起改；两个 `postinst` 各加一行 `rm -f /usr/lib/workbuddy2api/wb_*.py`，清掉老包装在上一级的模块（opkg / apk 都不会删除已离开清单的文件）。
+- **README 去掉旧维护者留下的痕迹**：删除「项目进入低频维护」公告块、WARNING 里「维护者近期工作压力增大」两条中英文、`Maintenance-Low--frequency` 徽章，以及整段「💖 赞助商」（含推广链接、图床与联系邮箱）。上游收紧与账号风险的技术提示保留。新增「源码目录结构」小节说明 `wb/` 约定；仓库链接、`curl` 地址与 GHCR 镜像名改为本仓库（GHCR 镜像名按 registry 规则小写）。致谢与引用声明整节保留。
+- **文档同步**：`CONTRIBUTING.md` 自查表新增「模块位置」一行，并修正「README 六、版本更新记录」的章节号（实际是七）；`docs/CONTRIBUTING-智能体配置.md` 的布局树与 `py_compile` 命令；`wrt/README.md` 的包内布局与 issue 链接；`AGENTS.md` 新增目录约定一节。
+- **功能引用指向本仓库**：`wb_updates.DEFAULT_REPOSITORY`、`wb_update_portable.REPO_DEFAULT`、`docker-compose.yml` 与 `quick-deploy.sh` 的镜像与 `curl` 地址、`dashboard.html` 两处仓库链接、OpenWrt Makefile 的 `PKG_MAINTAINER` / `URL`，以及两个套件里跟随常量的 fixture。`docs/CHANGELOG.md` 自身的历史 PR 链接**不改**：那是历史记录，指向的编号在新仓库并不存在。
+
 ## v1.10.9
 
 - **面板布局与主题**：默认使用控制台布局和 Alibaba 配色，保留浏览器已有偏好；支持经典布局以及可选的新导航布局，后者提供桌面侧栏、移动端导航与分组设置（#725、#764、#765）。

@@ -16,6 +16,8 @@ import zipfile
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wb"))
 
 import wb_update_portable as U
 
@@ -48,10 +50,11 @@ def make_zip(path, version, files, profiles=None):
 
 
 def new_files(version):
+    # 网关模块在包根的 wb/ 下（v1.10.9 之后），dashboard.html 仍在包根。
     return {
-        "wb_proxy.py": proxy_source(version),
+        "wb/wb_proxy.py": proxy_source(version),
         "dashboard.html": "<html>%s</html>" % version,
-        "wb_update_apply.py": "# helper %s\n" % version,
+        "wb/wb_update_apply.py": "# helper %s\n" % version,
     }
 
 
@@ -130,12 +133,13 @@ class StageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             stage = os.path.join(d, "stage")
             files = new_files("2.0.0")
-            manifest = {"version": "2.0.0", "root": "wb-proxy",
+            manifest = {"schema": 2, "version": "2.0.0", "root": "wb-proxy",
                         "files": list(files)}
             os.makedirs(os.path.join(stage, "wb-proxy"))
             for rel, data in files.items():
-                with open(os.path.join(stage, "wb-proxy", rel), "w",
-                          encoding="utf-8") as fh:
+                dst = os.path.join(stage, "wb-proxy", rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                with open(dst, "w", encoding="utf-8") as fh:
                     fh.write(data)
             with open(os.path.join(stage, "release-manifest.json"), "w",
                       encoding="utf-8") as fh:
@@ -148,6 +152,11 @@ class StageTests(unittest.TestCase):
 
 class ApplyTests(unittest.TestCase):
     def _layout(self, d):
+        """A pre-move package: the gateway modules sit at the package root.
+
+        That is exactly what an existing install looks like, and what the
+        stale cleanup in apply_stage() has to clear away on the first upgrade.
+        """
         package = os.path.join(d, "package")
         root = os.path.join(package, "wb-proxy")
         os.makedirs(os.path.join(root, "accounts"))
@@ -170,22 +179,28 @@ class ApplyTests(unittest.TestCase):
             files = new_files("2.0.0")
             os.makedirs(os.path.join(stage, "wb-proxy"))
             for rel, data in files.items():
-                with open(os.path.join(stage, "wb-proxy", rel), "w",
-                          encoding="utf-8") as fh:
+                dst = os.path.join(stage, "wb-proxy", rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                with open(dst, "w", encoding="utf-8") as fh:
                     fh.write(data)
-            manifest = {"version": "2.0.0", "root": "wb-proxy",
+            manifest = {"schema": 2, "version": "2.0.0", "root": "wb-proxy",
                         "files": list(files)}
             with open(os.path.join(stage, "release-manifest.json"), "w",
                       encoding="utf-8") as fh:
                 json.dump(manifest, fh)
             backup, saved, absent = U.backup_current(
                 root, package, manifest["files"], "2.0.0")
-            U.apply_stage(stage, root, package, manifest)
-            self.assertIn("2.0.0", read(os.path.join(root, "wb_proxy.py")))
+            U.apply_stage(stage, root, package, manifest, backup=backup)
+            self.assertIn("2.0.0", read(os.path.join(root, "wb", "wb_proxy.py")))
             self.assertEqual(read(os.path.join(root, "accounts", "keep.json")),
                              "keep")
-            U.restore_backup(backup, root, package, saved, absent)
+            # 升级把模块搬进了 wb/：包根那份旧副本必须被清掉，否则两套并存。
+            self.assertFalse(os.path.exists(os.path.join(root, "wb_proxy.py")))
+            U.restore_backup(backup, root, package, saved, absent,
+                             U.read_backup_stale(backup))
+            # 回滚把旧布局原样放回去：根目录的模块回来了，wb/ 那份消失。
             self.assertIn("1.0.0", read(os.path.join(root, "wb_proxy.py")))
+            self.assertFalse(os.path.exists(os.path.join(root, "wb", "wb_proxy.py")))
             self.assertEqual(read(os.path.join(root, "dashboard.html")), "old")
 
     def test_run_update_success_and_rollback(self):
@@ -218,7 +233,7 @@ class ApplyTests(unittest.TestCase):
             self.assertEqual(code, 0)
             with open(status_file, encoding="utf-8") as fh:
                 self.assertEqual(json.load(fh)["state"], "succeeded")
-            self.assertIn("2.0.0", read(os.path.join(root, "wb_proxy.py")))
+            self.assertIn("2.0.0", read(os.path.join(root, "wb", "wb_proxy.py")))
 
             # A second run whose new build never becomes healthy must roll back.
             package, root = self._layout(os.path.join(d, "second"))
@@ -235,7 +250,9 @@ class ApplyTests(unittest.TestCase):
             self.assertEqual(code, 1)
             with open(status_file, encoding="utf-8") as fh:
                 self.assertEqual(json.load(fh)["state"], "rolled_back")
+            # 回滚把 pre-move 布局原样放回：根目录的模块回来了。
             self.assertIn("1.0.0", read(os.path.join(root, "wb_proxy.py")))
+            self.assertFalse(os.path.exists(os.path.join(root, "wb", "wb_proxy.py")))
 
 
 class ProfileTests(unittest.TestCase):
@@ -247,13 +264,13 @@ class ProfileTests(unittest.TestCase):
     """
 
     ALL = {
-        "wb_proxy.py": proxy_source("2.0.0"),
-        "wb_update_apply.py": "# helper 2.0.0\n",
+        "wb/wb_proxy.py": proxy_source("2.0.0"),
+        "wb/wb_update_apply.py": "# helper 2.0.0\n",
         "dashboard.html": "<html>2.0.0</html>",
         "start-wb-proxy.bat": "@echo off\r\n",
         "pricing/pricing.json": '{"generated_at": "2.0.0"}',
     }
-    APP = ["wb_proxy.py", "wb_update_apply.py", "dashboard.html"]
+    APP = ["wb/wb_proxy.py", "wb/wb_update_apply.py", "dashboard.html"]
 
     def _manifest(self):
         return {"version": "2.0.0", "root": "wb-proxy",
@@ -263,8 +280,9 @@ class ProfileTests(unittest.TestCase):
         stage = os.path.join(directory, "stage")
         os.makedirs(os.path.join(stage, "wb-proxy", "pricing"))
         for rel, data in self.ALL.items():
-            with open(os.path.join(stage, "wb-proxy", rel), "w",
-                      encoding="utf-8") as fh:
+            dst = os.path.join(stage, "wb-proxy", rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, "w", encoding="utf-8") as fh:
                 fh.write(data)
         manifest = self._manifest()
         with open(os.path.join(stage, "release-manifest.json"), "w",
@@ -296,7 +314,7 @@ class ProfileTests(unittest.TestCase):
             stage, manifest = self._stage(d)
             U.apply_stage(stage, root, d, manifest,
                           U.profile_files(manifest, "app"))
-            self.assertIn("2.0.0", read(os.path.join(root, "wb_proxy.py")))
+            self.assertIn("2.0.0", read(os.path.join(root, "wb", "wb_proxy.py")))
             self.assertFalse(os.path.exists(
                 os.path.join(root, "start-wb-proxy.bat")))
             self.assertFalse(os.path.exists(
@@ -308,8 +326,8 @@ class ProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             package = os.path.join(d, "package")
             root = os.path.join(package, "app")
-            os.makedirs(root)
-            with open(os.path.join(root, "wb_proxy.py"), "w",
+            os.makedirs(os.path.join(root, "wb"))
+            with open(os.path.join(root, "wb", "wb_proxy.py"), "w",
                       encoding="utf-8") as fh:
                 fh.write(proxy_source("1.0.0"))
             with open(os.path.join(package, "release-manifest.json"), "w",
@@ -326,8 +344,8 @@ class ProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             package = os.path.join(d, "package")
             root = os.path.join(package, "app")
-            os.makedirs(root)
-            with open(os.path.join(root, "wb_proxy.py"), "w",
+            os.makedirs(os.path.join(root, "wb"))
+            with open(os.path.join(root, "wb", "wb_proxy.py"), "w",
                       encoding="utf-8") as fh:
                 fh.write(proxy_source("1.0.0"))
             with open(os.path.join(package, "release-manifest.json"), "w",
@@ -359,7 +377,7 @@ class ProfileTests(unittest.TestCase):
                 code = U.run_update(root, package, "v2.0.0", "2.0.0",
                                     8788, False, 1234, "o/r", profile="app")
             self.assertEqual(code, 0)
-            self.assertIn("2.0.0", read(os.path.join(root, "wb_proxy.py")))
+            self.assertIn("2.0.0", read(os.path.join(root, "wb", "wb_proxy.py")))
             self.assertFalse(os.path.exists(
                 os.path.join(root, "start-wb-proxy.bat")))
             self.assertFalse(os.path.exists(
@@ -391,7 +409,8 @@ class RequestTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = os.path.join(d, "wb-proxy")
             os.makedirs(root)
-            open(os.path.join(root, "wb_update_apply.py"), "w").close()
+            os.makedirs(os.path.join(root, "wb"))
+            open(os.path.join(root, "wb", "wb_update_apply.py"), "w").close()
             status_file = os.path.join(root, "updates", "status.json")
             with mock.patch.object(U, "available", lambda: True), \
                     mock.patch.object(U, "app_root", lambda: root), \
@@ -488,7 +507,8 @@ class ExternalBridgeTests(unittest.TestCase):
     def test_external_executor_calls_run_update_without_start(self):
         import wb_update_external as E
         with tempfile.TemporaryDirectory() as d:
-            with open(os.path.join(d, "wb_proxy.py"), "w") as fh:
+            os.makedirs(os.path.join(d, "wb"))
+            with open(os.path.join(d, "wb", "wb_proxy.py"), "w") as fh:
                 fh.write("# app\n")
             request_file = os.path.join(d, "request.json")
             with open(request_file, "w", encoding="utf-8") as fh:
@@ -508,7 +528,8 @@ class ExternalBridgeTests(unittest.TestCase):
     def test_external_executor_passes_the_requested_profile(self):
         import wb_update_external as E
         with tempfile.TemporaryDirectory() as d:
-            with open(os.path.join(d, "wb_proxy.py"), "w") as fh:
+            os.makedirs(os.path.join(d, "wb"))
+            with open(os.path.join(d, "wb", "wb_proxy.py"), "w") as fh:
                 fh.write("# app\n")
             request_file = os.path.join(d, "request.json")
             with open(request_file, "w", encoding="utf-8") as fh:

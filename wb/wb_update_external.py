@@ -96,7 +96,7 @@ def main(argv=None):
             raise UpdateError("更新请求版本无效")
         root = str(payload.get("root") or "").strip() or os.getcwd()
         if not os.path.isdir(root) or not os.path.isfile(
-                os.path.join(root, "wb_proxy.py")):
+                os.path.join(root, "wb", "wb_proxy.py")):
             raise UpdateError("更新目标目录无效: %s" % root)
         pid = int(payload.get("pid") or 0)
         port = int(payload.get("port") or 8788)

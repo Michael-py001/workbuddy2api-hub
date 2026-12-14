@@ -42,6 +42,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(ROOT, "wb"))
 
 # 与 _test_usage_day_buckets.py 同一把冻结时钟：窗口边界（本地午夜/整点）与
 # started/since 都从 time.time() 派生，不冻结就不可比。
@@ -310,6 +312,7 @@ import time as _t
 FROZEN = __FROZEN__
 _t.time = lambda: FROZEN
 sys.path.insert(0, __ROOT__)
+sys.path.insert(0, os.path.join(__ROOT__, "wb"))
 import wb_proxy as P
 import wb_pricing
 wb_pricing.set_data_dir(P.USAGE_DIR)
@@ -343,6 +346,8 @@ def run_child(extra_env=None):
         os.unlink(dest)
     env = dict(os.environ)
     env["PYTHONPATH"] = ROOT
+    # 网关模块在 wb/ 下，子进程同样要能找到它。
+    env["PYTHONPATH"] = os.pathsep.join([ROOT, os.path.join(ROOT, "wb")])
     env["WB_CHILD_OUT"] = dest
     env.update(extra_env or {})
     done = subprocess.run([sys.executable, CHILD_SCRIPT], cwd=ROOT, env=env,

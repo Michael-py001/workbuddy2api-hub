@@ -28,6 +28,8 @@ import urllib.error
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wb"))
 
 from _isolated_dirs import isolated_data_dirs  # noqa: E402  (its own data root)
 
@@ -45,7 +47,7 @@ def release(tag, **overrides):
         "tag_name": tag,
         "draft": False,
         "prerelease": False,
-        "html_url": "https://github.com/ardeyouxipianyi/workbuddy2api-hub/releases/tag/" + tag,
+        "html_url": "https://github.com/Michael-py001/workbuddy2api-hub/releases/tag/" + tag,
         "published_at": "2026-10-08T00:00:00Z",
     }
     entry.update(overrides)
@@ -70,7 +72,7 @@ class FakeFetcher(object):
 
 
 def tag_url(tag):
-    return ("https://github.com/ardeyouxipianyi/workbuddy2api-hub"
+    return ("https://github.com/Michael-py001/workbuddy2api-hub"
             "/releases/tag/" + tag)
 
 

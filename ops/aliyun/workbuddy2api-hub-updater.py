@@ -303,7 +303,9 @@ def _extract_package(archive_path, target_version, target_tag, stage_root):
             manifest = json.loads(archive.read(manifest_info).decode("utf-8"))
         except (UnicodeError, ValueError, KeyError) as exc:
             raise UpdateError("更新包清单格式无效") from exc
-        if (not isinstance(manifest, dict) or manifest.get("schema") != 1
+        # schema 2 = 网关模块下沉到 `wb/`。两种都要认：老包（1）仍可能被
+        # 指定为回退目标，而新包（2）是当前发布形态。
+        if (not isinstance(manifest, dict) or manifest.get("schema") not in (1, 2)
                 or manifest.get("name") != "workbuddy2api-hub"
                 or manifest.get("version") != target_version
                 or manifest.get("tag") != target_tag
@@ -323,7 +325,8 @@ def _extract_package(archive_path, target_version, target_tag, stage_root):
                 raise UpdateError("更新包清单触及受保护目录")
             names.add(name)
         required = BOOTSTRAP_FILES | frozenset((
-            "dashboard.html", "wb_proxy.py", "wb_updates.py", "wb_update_request.py"))
+            "dashboard.html", "wb/wb_proxy.py", "wb/wb_updates.py",
+            "wb/wb_update_request.py"))
         if not required.issubset(names):
             raise UpdateError("更新包缺少更新器或网关文件")
 
@@ -389,7 +392,7 @@ def _extract_package(archive_path, target_version, target_tag, stage_root):
 
 
 def _current_version():
-    path = os.path.join(APP_DIR, "wb_proxy.py")
+    path = os.path.join(APP_DIR, "wb", "wb_proxy.py")
     try:
         with open(path, "r", encoding="utf-8") as fh:
             text = fh.read(2 * 1024 * 1024)

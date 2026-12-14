@@ -42,6 +42,9 @@ PY = os.path.join(ROOT, "python", "python.exe")
 if not os.path.exists(PY):
     PY = sys.executable
 sys.path.insert(0, HERE)
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "wb"))
 
 import _lifecycle as life            # noqa: E402  (spare port + managed process)
 
@@ -162,7 +165,7 @@ with open(os.path.join(store, "settings.json"), "w", encoding="utf-8") as fh:
 # below takes the whole tree - a gateway that leaves a helper behind also leaves
 # its port held.
 proc = life.spawn_managed(
-    [PY, os.path.join(ROOT, "wb_proxy.py"), "--port", str(port), "--host", "127.0.0.1",
+    [PY, os.path.join(ROOT, "wb", "wb_proxy.py"), "--port", str(port), "--host", "127.0.0.1",
      "--accounts-dir", store, "--panel-password", PANEL_PASSWORD],
     cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
     env=dict(os.environ, WB_PROXY_USAGE_DIR=os.path.join(work, "usage"),

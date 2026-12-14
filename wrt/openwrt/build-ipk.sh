@@ -45,7 +45,7 @@ usage() {
 
   --arch <arch>    写进 control 的 Architecture 字段与产物文件名（默认 all）。
                    纯脚本包用 all 即可（x86_64 / aarch64 / armv7a 通用）。
-  --app-src <目录> 含 wb_*.py + dashboard.html 的目录（可选，默认本仓库检出）。
+  --app-src <目录> 含 wb/wb_*.py + dashboard.html 的目录（可选，默认本仓库检出）。
   -h, --help       显示本帮助
 
 产物: wrt/ipk/workbuddy2api_<版本>-<发布号>_<架构>.ipk
@@ -156,19 +156,19 @@ if [ -z "$APP_SRC" ]; then
 	APP_SRC=$(CDPATH= cd -- "$REPO/.." && pwd)
 	echo "    未指定 --app-src，按仓库检出取: $APP_SRC"
 fi
-[ -f "$APP_SRC/wb_proxy.py" ] || {
-	echo "错误: $APP_SRC 里没有 wb_proxy.py（--app-src 应指向含 wb_*.py 的仓库根）" >&2; exit 1; }
+[ -f "$APP_SRC/wb/wb_proxy.py" ] || {
+	echo "错误: $APP_SRC 里没有 wb/wb_proxy.py（--app-src 应指向含 wb/ 的仓库根）" >&2; exit 1; }
 [ -f "$APP_SRC/dashboard.html" ] || { echo "错误: $APP_SRC 里没有 dashboard.html" >&2; exit 1; }
-DETECTED_VER="$(sed -n 's/.*server_version = "wb-proxy\/\([0-9.]*\)".*/\1/p' "$APP_SRC/wb_proxy.py" | head -n1)"
+DETECTED_VER="$(sed -n 's/.*server_version = "wb-proxy\/\([0-9.]*\)".*/\1/p' "$APP_SRC/wb/wb_proxy.py" | head -n1)"
 MAKE_VER="$(mk_var "$REPO/openwrt/workbuddy2api/Makefile" PKG_VERSION)"
 [ -n "$DETECTED_VER" ] || {
-	echo "错误: 从 $APP_SRC/wb_proxy.py 解析不出 server_version" >&2; exit 1; }
+	echo "错误: 从 $APP_SRC/wb/wb_proxy.py 解析不出 server_version" >&2; exit 1; }
 [ "$DETECTED_VER" = "$MAKE_VER" ] || {
 	echo "错误: 源码版本（$DETECTED_VER）与 Makefile PKG_VERSION（${MAKE_VER:-未知}）不一致。" >&2
 	echo "      升级时请把 wrt/openwrt/workbuddy2api/Makefile 的 PKG_VERSION 改成 $DETECTED_VER。" >&2
 	exit 1
 }
-echo "    源码版本 $DETECTED_VER（$(ls "$APP_SRC"/wb_*.py | wc -l | tr -d ' ') 个 py + dashboard.html）"
+echo "    源码版本 $DETECTED_VER（$(ls "$APP_SRC"/wb/wb_*.py | wc -l | tr -d ' ') 个 py + dashboard.html）"
 
 # ---- 暂存目录 ---------------------------------------------------------------
 
@@ -192,8 +192,8 @@ install_file "$PKG/files/etc/init.d/workbuddy2api"  "$DATA" etc/init.d/workbuddy
 install_file "$PKG/files/etc/config/workbuddy2api"  "$DATA" etc/config/workbuddy2api  0600
 install_file "$PKG/files/usr/bin/workbuddy2api-warm"   "$DATA" usr/bin/workbuddy2api-warm   0755
 # 应用源码：遍历目录，别写死文件名（上游新增模块时不会漏打包）
-for _f in "$APP_SRC"/wb_*.py; do
-	install_file "$_f" "$DATA" "usr/lib/workbuddy2api/$(basename "$_f")" 0644
+for _f in "$APP_SRC"/wb/wb_*.py; do
+	install_file "$_f" "$DATA" "usr/lib/workbuddy2api/wb/$(basename "$_f")" 0644
 done
 install_file "$APP_SRC/dashboard.html" "$DATA" usr/lib/workbuddy2api/dashboard.html 0644
 
@@ -212,6 +212,9 @@ cat > "$CTRL/postinst" <<'EOF'
 . ${IPKG_INSTROOT}/lib/functions.sh
 default_postinst $0 $@
 [ -n "${IPKG_INSTROOT}" ] || {
+	# 网关模块已下沉到 wb/：老包把它们装在上一级，opkg/apk 都不会删
+	# 已经不在清单里的文件，不清理就会两套并存（init.d 只用 wb/ 那份）。
+	rm -f /usr/lib/workbuddy2api/wb_*.py 2>/dev/null || true
 	mkdir -p /etc/workbuddy2api/accounts /etc/workbuddy2api/usage
 	chmod 700 /etc/workbuddy2api /etc/workbuddy2api/accounts
 	[ -f /etc/config/workbuddy2api ] && chmod 600 /etc/config/workbuddy2api

@@ -923,7 +923,8 @@ def _candidate_file():
     env = os.environ.get("WB_PRICING_FILE")
     if env:
         return env
-    here = os.path.dirname(os.path.abspath(__file__))
+    # 本模块在包根的 wb/ 下，pricing/ 与包根同级。
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     path = os.path.join(here, "pricing", "pricing.json")
     return path if os.path.isfile(path) else None
 
@@ -1581,7 +1582,9 @@ def data_dir():
     if env:
         return env
     usage = os.environ.get("WB_PROXY_USAGE_DIR")
-    return usage or os.path.join(os.path.dirname(os.path.abspath(__file__)), "usage")
+    # 本模块在包根的 wb/ 下，usage/ 与包根同级。
+    return usage or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "usage")
 
 
 def set_data_dir(path):

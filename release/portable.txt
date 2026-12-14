@@ -23,8 +23,12 @@
 #   Dockerfile / docker-compose* / quick-deploy.sh —— Docker 部署路径，不进便携包
 #   tests/  .github/  release/  wrt/  scripts/ —— 开发与发布工具，不进便携包
 #
-# tests/_test_release_assets.py 会断言：仓库里每个 wb_*.py 都在这份清单里
+# tests/_test_release_assets.py 会断言：仓库里每个 wb/*.py 都在这份清单里
 # （新增模块忘了登记会直接红），且清单里的路径都存在。
+#
+# 网关模块全部在 `wb/` 子目录（没有 __init__.py，靠 sys.path 而非包导入），
+# 所以下面它们都带 `wb/` 前缀；dashboard.html、console_tail.py、启动脚本、
+# pricing/ 与数据目录仍在包根。
 
 LICENSE
 README.md
@@ -59,39 +63,39 @@ allow-firewall.command
 # 少了它便携包只能退回 wb_pricing.py 里内嵌的旧价
 pricing/pricing.json
 
-wb_accounts.py
-wb_activity.py
-wb_agents.py
-wb_atrest.py
-wb_catalog.py
-wb_codearts.py
-wb_codearts_crypto.py
-wb_egress.py
-wb_fingerprint.py
-wb_identity.py
-wb_ipintel.py
-wb_logstore.py
-wb_media.py
-wb_media_client.py
-wb_media_tasks.py
-wb_modelsdev.py
-wb_pricing.py
-wb_probes.py
-wb_prompt.py
-wb_proxy.py
-wb_quota_scan.py
-wb_scheduler.py
-wb_settings.py
-wb_tasks.py
-wb_usage_io.py
-wb_tiers.py
-wb_updates.py
-wb_update_apply.py
-wb_update_external.py
-wb_update_portable.py
-wb_update_request.py
-wb_upstream_pool.py
-wb_webagent.py
-wb_webprompts.py
-wb_webtools.py
-wb_window_probe.py
+wb/wb_accounts.py
+wb/wb_activity.py
+wb/wb_agents.py
+wb/wb_atrest.py
+wb/wb_catalog.py
+wb/wb_codearts.py
+wb/wb_codearts_crypto.py
+wb/wb_egress.py
+wb/wb_fingerprint.py
+wb/wb_identity.py
+wb/wb_ipintel.py
+wb/wb_logstore.py
+wb/wb_media.py
+wb/wb_media_client.py
+wb/wb_media_tasks.py
+wb/wb_modelsdev.py
+wb/wb_pricing.py
+wb/wb_probes.py
+wb/wb_prompt.py
+wb/wb_proxy.py
+wb/wb_quota_scan.py
+wb/wb_scheduler.py
+wb/wb_settings.py
+wb/wb_tasks.py
+wb/wb_usage_io.py
+wb/wb_tiers.py
+wb/wb_updates.py
+wb/wb_update_apply.py
+wb/wb_update_external.py
+wb/wb_update_portable.py
+wb/wb_update_request.py
+wb/wb_upstream_pool.py
+wb/wb_webagent.py
+wb/wb_webprompts.py
+wb/wb_webtools.py
+wb/wb_window_probe.py

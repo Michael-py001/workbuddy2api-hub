@@ -32,8 +32,9 @@ import urllib.request
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(os.path.dirname(APP_DIR))
 
-#: 网关的脚本名。定位 home 的唯一判据，改这个名字要同步 `find_pythonw`。
-PROXY_SCRIPT = "wb_proxy.py"
+#: 网关脚本相对包根的路径。定位 home 的唯一判据，改这个名字要同步 `find_pythonw`。
+#: 网关模块住在包根的 `wb/` 子目录里，所以这里带一层目录。
+PROXY_SCRIPT = os.path.join("wb", "wb_proxy.py")
 
 #: 网关就绪的等待上限：账号多、首启要扫目录，30 秒足够；超时就报错而不是干等。
 START_TIMEOUT = 30.0

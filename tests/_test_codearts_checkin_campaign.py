@@ -13,6 +13,8 @@ import unittest
 _startup_dir = tempfile.TemporaryDirectory(prefix="codearts-checkin-")
 os.environ["ACCOUNTS_DIR"] = _startup_dir.name
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "wb"))
 
 import wb_codearts
 

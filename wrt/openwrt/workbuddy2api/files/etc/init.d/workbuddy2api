@@ -10,7 +10,7 @@ START=99
 STOP=10
 USE_PROCD=1
 
-PROG=/usr/lib/workbuddy2api/wb_proxy.py
+PROG=/usr/lib/workbuddy2api/wb/wb_proxy.py
 
 start_service() {
 	local host port accounts_dir usage_dir api_key panel_password stats_ttl

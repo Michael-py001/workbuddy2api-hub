@@ -19,6 +19,8 @@ from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+# 网关模块在 wb/ 子目录
+sys.path.insert(0, os.path.join(ROOT, "wb"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import wb_atrest as A  # noqa: E402
