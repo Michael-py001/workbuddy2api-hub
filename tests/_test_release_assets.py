@@ -261,8 +261,8 @@ class ManifestTests(unittest.TestCase):
         quick-deploy.sh 是 Docker 路径、刻意不进便携包，不在前缀里。
         """
         listed = tools.read_manifest()
-        for prefix in ("start-wb-proxy", "restart-wb-proxy", "stop-wb-proxy",
-                       "allow-firewall"):
+        for prefix in ("start-wb-proxy", "start-wb-tray", "restart-wb-proxy",
+                       "stop-wb-proxy", "allow-firewall"):
             for path in sorted(glob.glob(os.path.join(ROOT, prefix + "*"))):
                 name = os.path.basename(path)
                 if name.endswith((".bat", ".sh", ".command")):
@@ -467,6 +467,8 @@ class PortableZipTests(unittest.TestCase):
             self.assertNotIn("pricing/pricing.json", app)
             self.assertNotIn("start-wb-proxy.bat", app)
             self.assertTrue(set(app) <= set(files))
+            # No tray exe was passed here, so nothing claims to be bundled.
+            self.assertEqual(manifest["bundled"], [])
 
     def test_the_launchers_look_where_the_runtime_is(self):
         # The packaged path and the path the launcher probes have to agree, or
@@ -499,6 +501,65 @@ class PortableZipTests(unittest.TestCase):
                 tools.build_portable("9.9.9", "v9.9.9",
                                      os.path.join(directory, "x.zip"), source=ROOT,
                                      runtime_dir=runtime)
+
+    # ---- the desktop tray exe ---------------------------------------------
+    #
+    # It ships inside the zip but must stay out of `files`: the updater copies
+    # every path in `files` over the live tree, and a running exe cannot be
+    # overwritten on Windows - the PermissionError would roll the whole update
+    # back. The tray is meant to stay running, so these two lists must not mix.
+
+    def _fake_exe(self, directory, payload=b"MZ fake tray payload"):
+        path = os.path.join(directory, "WorkBuddyTray.exe")
+        with open(path, "wb") as fh:
+            fh.write(payload)
+        return path
+
+    def test_the_tray_exe_is_bundled_but_not_managed_by_the_updater(self):
+        import json
+        with tempfile.TemporaryDirectory(prefix="reltray-") as directory:
+            exe = self._fake_exe(directory)
+            path, files = self.build(directory, "out.zip", tray_exe=exe)
+            with zipfile.ZipFile(path) as zf:
+                names = zf.namelist()
+                manifest = json.loads(zf.read(tools.MANIFEST_NAME).decode("utf-8"))
+                entry = zf.getinfo("%s/%s" % (tools.PACKAGE_ROOT,
+                                              tools.TRAY_EXE_NAME))
+                body = zf.read(entry)
+            self.assertIn("%s/%s" % (tools.PACKAGE_ROOT, tools.TRAY_EXE_NAME), names)
+            self.assertEqual(body, b"MZ fake tray payload")
+            self.assertEqual(manifest["bundled"], [tools.TRAY_EXE_NAME])
+            # The point of the whole arrangement: shipped, but not replaceable
+            # by the updater.
+            self.assertNotIn(tools.TRAY_EXE_NAME, manifest["files"])
+            self.assertNotIn(tools.TRAY_EXE_NAME, files)
+            # The exe is not a source file: it must not leak into the app
+            # profile an image deployment installs.
+            self.assertNotIn(tools.TRAY_EXE_NAME, manifest["profiles"]["app"])
+
+    def test_a_missing_tray_exe_is_refused(self):
+        # A release that silently lost its tray would look fine until someone
+        # double-clicked it, so a bad path has to fail the build.
+        with tempfile.TemporaryDirectory(prefix="reltray-") as directory:
+            with self.assertRaises(SystemExit):
+                self.build(directory, "out.zip",
+                           tray_exe=os.path.join(directory, "nope.exe"))
+
+    def test_the_tray_launcher_prefers_the_bundled_exe(self):
+        # The portable package puts the exe at the package root, so that is the
+        # first place start-wb-tray.bat has to look. `dist\` is only for a
+        # local build and the source tree comes last.
+        # read() opens in text mode, which keeps the file's CRLF line endings;
+        # only the search order matters here, so normalise before matching.
+        bat = read("start-wb-tray.bat").replace("\r\n", "\n")
+        first = bat.index('set "EXE=%HERE%WorkBuddyTray.exe"')
+        second = bat.index('set "EXE=%HERE%dist\\WorkBuddyTray.exe"')
+        script = bat.index('set "APP=%HERE%release\\tray\\tray_app.py"')
+        self.assertLess(first, second)
+        self.assertLess(second, script)
+        # A packaged install has no release/ tree, so the fallback message must
+        # send the user to the download rather than to a build they cannot run.
+        self.assertIn("Download WorkBuddyTray.exe", bat)
 
 
 class ChecksumTests(unittest.TestCase):

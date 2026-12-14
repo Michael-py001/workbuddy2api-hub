@@ -46,6 +46,16 @@ PACKAGE_ROOT = "wb-proxy"
 # so #29 can assert the contract instead of hardcoding it a second time.
 PROTECTED = ["accounts/", "usage/"]
 
+# The desktop tray exe is a build product (release/tray/build.py), not a file in
+# the checkout, so it cannot be a line in portable.txt - the manifest is also
+# the updater's replace list, and `test_every_listed_path_exists` walks it.
+# It travels in the archive under its own manifest key instead: the updater
+# copies every path in `files` over the live tree, and a running exe cannot be
+# overwritten on Windows (PermissionError -> the whole update rolls back).
+# The tray is meant to stay running, so bundling it without managing it is the
+# only combination that keeps self-update working.
+TRAY_EXE_NAME = "WorkBuddyTray.exe"
+
 # Reproducible-build timestamp, the same convention the .ipk recipe uses.
 DEFAULT_EPOCH = 1700000000
 
@@ -80,12 +90,19 @@ def _zip_date(epoch):
 
 
 def build_portable(version, tag, out_path, source=ROOT, runtime_dir=None,
-                   root=PACKAGE_ROOT, epoch=DEFAULT_EPOCH):
+                   root=PACKAGE_ROOT, epoch=DEFAULT_EPOCH, tray_exe=None):
     """Write the portable ZIP and return (path, [managed files]).
 
     `runtime_dir` is the trimmed CPython the launchers look for under
     `python/`. It is required: the asset this replaces is the green package,
     and a ZIP without the runtime is a different, much less useful thing.
+
+    `tray_exe` is the built desktop tray exe (release/tray/build.py). When
+    given it is written to the package root and listed under `bundled` - not
+    under `files`, because the updater replaces `files` in place and a running
+    exe cannot be overwritten on Windows. A path that does not exist is an
+    error: a release that silently lost its tray would look fine until someone
+    double-clicked it.
     """
     got = source_version(source)
     if got != version:
@@ -121,6 +138,15 @@ def build_portable(version, tag, out_path, source=ROOT, runtime_dir=None,
         else:
             mode = 0o644
         entries.append(("%s/%s" % (root, name), data, mode))
+
+    bundled = []
+    if tray_exe is not None:
+        if not os.path.isfile(tray_exe):
+            raise SystemExit("--tray-exe 指向的文件不存在：%s" % tray_exe)
+        with open(tray_exe, "rb") as fh:
+            entries.append(("%s/%s" % (root, TRAY_EXE_NAME), fh.read(), 0o755))
+        bundled.append(TRAY_EXE_NAME)
+
     runtime_files = 0
     for dirpath, _dirnames, filenames in os.walk(runtime_dir):
         for fn in filenames:
@@ -154,6 +180,11 @@ def build_portable(version, tag, out_path, source=ROOT, runtime_dir=None,
             "source": portable_runtime.RUNTIME_URL,
             "files": runtime_files,
         },
+        # Shipped with the archive but deliberately NOT in `files`: the updater
+        # replaces `files` in place, and a running exe cannot be overwritten on
+        # Windows. Listing it here documents what is in the package without
+        # making the update path fail when the tray is open.
+        "bundled": bundled,
         "protected": PROTECTED,
     }
     blob = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
@@ -290,6 +321,9 @@ def main(argv=None):
     p.add_argument("--root", default=PACKAGE_ROOT,
                    help="folder every packaged file lives under (default %s)" % PACKAGE_ROOT)
     p.add_argument("--epoch", type=int, default=int(os.environ.get("SOURCE_DATE_EPOCH", DEFAULT_EPOCH)))
+    p.add_argument("--tray-exe", default=None,
+                   help="built desktop tray exe to ship at the package root "
+                        "(release/tray/build.py); omitted, the package has no tray")
 
     c = sub.add_parser("checksums", help="write SHA256SUMS")
     c.add_argument("--out", required=True)
@@ -313,9 +347,12 @@ def main(argv=None):
     if args.cmd == "portable":
         path, files = build_portable(args.version, args.tag, args.out,
                                      source=args.source, runtime_dir=args.runtime,
-                                     root=args.root, epoch=args.epoch)
-        print("portable: %s（%d 个受管文件 + python/ 运行时 %s + %s）"
-              % (path, len(files), portable_runtime.RUNTIME_VERSION, MANIFEST_NAME))
+                                     root=args.root, epoch=args.epoch,
+                                     tray_exe=args.tray_exe)
+        extra = " + %s" % TRAY_EXE_NAME if args.tray_exe else ""
+        print("portable: %s（%d 个受管文件 + python/ 运行时 %s + %s%s）"
+              % (path, len(files), portable_runtime.RUNTIME_VERSION,
+                 MANIFEST_NAME, extra))
         print("sha256  : %s" % sha256(path))
         return 0
 

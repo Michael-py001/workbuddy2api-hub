@@ -228,7 +228,10 @@ jobs:
   # Linux could only ever produce the source archive this asset must not be.
   portable:
     name: portable zip
-    needs: [version, gate]
+    # Depends on `tray` so the exe is built exactly once: the copy inside the
+    # zip is then byte-identical to the standalone asset, and the two can be
+    # compared instead of quietly drifting apart.
+    needs: [version, gate, tray]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -238,6 +241,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Fetch the tray exe built above
+        uses: actions/download-artifact@v4
+        with:
+          name: tray-exe
+          path: ${{ runner.temp }}/tray
       - name: Read the pinned runtime
         shell: pwsh
         run: |
@@ -266,10 +274,15 @@ jobs:
       - name: Build the portable archive
         shell: pwsh
         run: |
+          # The exe from the artifact is shipped at the package root so the
+          # user gets the panel without a second download.
+          $exe = Join-Path "${{ runner.temp }}" "tray\${{ needs.tray.outputs.exe }}"
+          if (-not (Test-Path $exe)) { throw "没有拿到 tray 作业产出的 exe：$exe" }
           python release/release_tools.py portable `
             --version "${{ needs.version.outputs.version }}" `
             --tag "$env:TAG" `
             --runtime python `
+            --tray-exe $exe `
             --out "dist/workbuddy2api-hub-v${{ needs.version.outputs.version }}.zip"
       - name: Boot the packaged runtime
         # Presence is not enough: the archive has to start the gateway with the
@@ -280,6 +293,9 @@ jobs:
           $zip = Get-ChildItem dist/*.zip | Select-Object -First 1
           $mb = [math]::Round($zip.Length / 1MB, 1)
           Write-Host "package: $($zip.Name) ($mb MB)"
+          # The runtime alone is a few MB; the tray exe adds ~13.5 MB and does
+          # not compress (PyInstaller's CArchive is already deflated). A package
+          # that lost either one is caught here rather than by a user.
           if ($zip.Length -lt 5MB) { throw "便携包只有 $mb MB，运行时没有进去" }
 
           # Unpack outside the checkout: the smoke test is not allowed to leave
@@ -306,6 +322,21 @@ jobs:
           # The launcher has to look exactly where the runtime is.
           $bat = Get-Content (Join-Path $root 'start-wb-proxy.bat') -Raw
           if ($bat -notmatch 'python\\python\.exe') { throw "启动脚本没有找 python\python.exe" }
+
+          # The tray has to be inside the package AND able to start from where
+          # it landed. --selftest resolves home_dir() from the exe's own folder
+          # and find_pythonw() from the python\ tree beside it, so a "home: NOT
+          # FOUND" here means the packaging layout drifted away from the exe.
+          $tray = Join-Path $root 'WorkBuddyTray.exe'
+          if (-not (Test-Path $tray)) { throw "包内没有 WorkBuddyTray.exe" }
+          if (-not (Test-Path (Join-Path $root 'start-wb-tray.bat'))) {
+            throw "包内没有 start-wb-tray.bat（托盘入口）"
+          }
+          $selftest = & $tray --selftest 2>&1 | Out-String
+          Write-Host $selftest
+          if ($LASTEXITCODE -ne 0) { throw "包内托盘 exe --selftest 退出码 $LASTEXITCODE" }
+          if ($selftest -notmatch 'selftest\s*:\s*OK') { throw "包内托盘 exe 自检未通过" }
+          if ($selftest -match 'home\s*:\s*NOT FOUND') { throw "包内托盘 exe 找不到 wb_proxy.py" }
 
           & $py --version
           if ($LASTEXITCODE -ne 0) { throw "包内运行时无法执行" }

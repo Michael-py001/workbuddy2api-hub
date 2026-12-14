@@ -65,7 +65,7 @@ This project is for protocol research and personal use only. Prefer the official
 ### 1. 本机运行
 
 - **Windows**：双击 `start-wb-proxy.bat`（静默后台运行 + 独立日志窗口）；如需前台控制台窗口，双击 `start-wb-proxy-visible.bat`。
-- **Windows 托盘面板**：双击 `dist\WorkBuddyTray.exe`（或先 `python release/tray/build.py` 打一个单文件 exe）打开图形面板——启动 / 停止 / 重启、实时日志、开机自启一应俱全；关掉窗口只是收进系统托盘，网关继续跑。exe 是薄壳，需要挨着 `wb_proxy.py` 和一个 `pythonw.exe`（便携包的 `python/`、`.venv` 或系统 Python 都行）。没有 exe 时用 `start-wb-tray.bat` 跑同一份界面。
+- **Windows 托盘面板**：便携包解压后 `wb-proxy/` 里就有 `WorkBuddyTray.exe`，双击 `start-wb-tray.bat` 即开——启动 / 停止 / 重启、实时日志、开机自启一应俱全；关掉窗口只是收进系统托盘，网关继续跑。exe 是薄壳，靠同目录的 `wb_proxy.py` 与 `python/` 运行时工作。源码树里先 `python release/tray/build.py` 打一个，再用同一个 bat（它会找 `dist\`）。**exe 不随自更新刷新**：它记在 manifest 的 `bundled` 键而非受管清单里，因为覆盖一个正在运行的 exe 会让整次更新回滚；换版本时重新下 release 里的 exe。
 - **macOS / Linux**：双击 `start-wb-proxy.command` 或在终端执行 `./start-wb-proxy.sh [端口]`（默认 8788，需要 Python 3.9+）。
 - **局域网共享模式**：运行 `start-wb-proxy-lan.bat`（Windows）或 `./start-wb-proxy-lan.sh`（macOS/Linux），首次启动将自动生成高强度 API Key 并在控制台打印。
 - **停止 / 退出**：双击 `stop-wb-proxy.bat`（Windows）或执行 `./stop-wb-proxy.sh`（macOS/Linux，也可双击 `stop-wb-proxy.command`），会停止所有代理进程并关闭日志查看器窗口。
@@ -211,7 +211,7 @@ python tests/run_all.py realm      # 只跑名字里含 realm 的
 
 ### Unreleased
 
-- **桌面托盘面板 `WorkBuddyTray.exe`**：单文件图形面板（`release/tray/`，`python release/tray/build.py` 构建），一个窗口管启动 / 停止 / 重启、实时日志、打开看板与开机自启；关闭窗口收进系统托盘，网关继续运行，托盘菜单可唤回、重启、退出。exe 是薄壳：GUI（含 tkinter）冻在 exe 里，网关仍由旁边的 `python/` 或系统 `pythonw` 跑，所以便携包的运行时裁剪规则与包体不变。面板不保存也不询问面板口令——每次启动生成一次性随机 token 经环境变量 `WB_TRAY_TOKEN` 交给网关，网关启动时把它注册成面板会话（`wb_settings.PanelSessions.adopt`），因此 `/logs`、`/shutdown` 可用；别处启动的实例显示为「外部启动」，停止时按 `--port` 精确匹配进程，不会误杀其它端口的网关。
+- **桌面托盘面板 `WorkBuddyTray.exe`**：单文件图形面板（`release/tray/`，`python release/tray/build.py` 构建），一个窗口管启动 / 停止 / 重启、实时日志、打开看板与开机自启；关闭窗口收进系统托盘，网关继续运行，托盘菜单可唤回、重启、退出。exe 是薄壳：GUI（含 tkinter）冻在 exe 里，网关仍由旁边的 `python/` 或系统 `pythonw` 跑，所以便携包的运行时裁剪规则不变。**exe 随便携包一起分发**（约 +13.5 MB，PyInstaller 的 CArchive 已压缩过，外层 zip 再压只省 1.9%），解压后 `wb-proxy/` 里就有，双击 `start-wb-tray.bat` 即用。它记在 `release-manifest.json` 的 `bundled` 键而**不进** `files`：更新器原地覆盖 `files`，而 Windows 上覆盖运行中的 exe 会失败并让整次更新回滚——托盘本来就该常驻，这个组合必须避开。代价是 exe 不随自更新刷新，换版本要重新下。面板不保存也不询问面板口令——每次启动生成一次性随机 token 经环境变量 `WB_TRAY_TOKEN` 交给网关，网关启动时把它注册成面板会话（`wb_settings.PanelSessions.adopt`），因此 `/logs`、`/shutdown` 可用；别处启动的实例显示为「外部启动」，停止时按 `--port` 精确匹配进程，不会误杀其它端口的网关。
 - **每 Key 累计积分额度**：看板「设置 → API Key」的每个 Key 新增「累计积分额度」字段（`credit_limit`，0 = 不限）。该 Key 在 `usage.jsonl` 上的终身累计积分消费达到上限后，新请求以 `402 insufficient_quota` 拒绝（免费模型不计积分、不占额度），其它 Key 不受影响；累计消费复用增量折叠缓存，账本读失败时放行而非误封。老 Key 无此字段默认为不限。
 - **局域网共享**：用 `start-wb-proxy-lan.bat` / `./start-wb-proxy-lan.sh` 启动即监听 `0.0.0.0` 并强制生成高强度 API Key，其他设备用 `http://<局域网IP>:8788/v1` 访问（配好 API Key 与防火墙放行）。
 - 移除已废弃的 `WB_DEEPSEEK_FLASH_FORCE_SG` 文档行与两个恒返回 `False` 的存根函数（#776）。
